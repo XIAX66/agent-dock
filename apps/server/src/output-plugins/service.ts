@@ -35,6 +35,8 @@ import {
   parseAskUserQuestionAnswer,
   parseConfirmActionInteraction,
   parseDeclarativeInteraction,
+  resolveAskUserQuestionPromptMode,
+  resolveAskUserQuestionPromptModeFromEnv,
   resolveOutputPluginEnabled,
   resolvePluginChannelUnsupportedNotice,
   resolvePluginDisabledNotice,
@@ -43,6 +45,7 @@ import {
   type AgentEvent,
   type AskUserQuestionAnswerItem,
   type AskUserQuestionAnswerPayload,
+  type AskUserQuestionPromptMode,
   type ChannelMappingRepository,
   type ConfigRepository,
   type ConfirmActionDecision,
@@ -55,9 +58,11 @@ import {
   type OutputPluginDefinition,
   type OutputPluginInteractionSource,
   type OutputPluginLoadWarning,
+  type OutputPluginPromptContext,
   type OutputPluginRegistry,
   type OutputPluginsCatalogSnapshot,
   type OutputPluginsGlobalConfig,
+  type ResolvedAskUserQuestionPromptMode,
   type Session,
   type TaskRecord,
   type ToolRiskPolicy
@@ -105,6 +110,8 @@ export interface OutputPluginServiceOptions {
   /** 可选本地声明式插件目录（测试或自定义目录时传入；默认读取 `~/.agentdock/output-plugins`）。 */
   localPluginsDir?: string;
   env?: NodeJS.ProcessEnv;
+  /** 显式指定 AskUserQuestion 引导模式；缺省时从 `env` / `process.env` 的开关解析（默认 `default`）。 */
+  askUserQuestionPromptMode?: AskUserQuestionPromptMode;
   /** 单测或嵌入场景可关闭启动自动扫描本机 `~/.agentdock/output-plugins`。 */
   disableLocalPlugins?: boolean;
   /** 可选：解析当前会话/本轮的目标投递通道（如飞书入站触发跨端会话时返回 `'lark'`），用于按通道护栏跳过不支持的插件提示词。 */
@@ -294,19 +301,31 @@ const MAIN_INJECTED_REMINDER_TURN_INTERVAL = 3;
 const LONG_SESSION_REMINDER_TOKEN_GROWTH = 60_000;
 const MAIN_INJECTED_REMINDER_TOKEN_GROWTH = 30_000;
 
-function buildInteractivePluginsReminder(plugins: ReadonlyArray<OutputPluginDefinition>): string | undefined {
+function buildInteractivePluginsReminder(
+  plugins: ReadonlyArray<OutputPluginDefinition>,
+  askUserQuestionPromptMode: AskUserQuestionPromptMode = 'default'
+): string | undefined {
   if (!plugins.length) return undefined;
   const parts: string[] = [];
+  let hasAskPlugin = false;
   for (const plugin of plugins) {
     if (plugin.id === BUILTIN_ASK_USER_QUESTION_PLUGIN_ID) {
-      parts.push(`多选一/拍板/候选消歧用 <${plugin.tagName} id="..." title="..."><question id="q1" multi="false" allow-other="true"><prompt>...</prompt><option value="..." recommended="true">...</option></question></${plugin.tagName}>`);
+      hasAskPlugin = true;
+      parts.push(
+        askUserQuestionPromptMode === 'strict'
+          ? `提问/澄清/分流/多选一/拍板用 <${plugin.tagName} id="..." title="..."><question id="q1" multi="false" allow-other="true"><prompt>...</prompt><option value="..." recommended="true">...</option></question></${plugin.tagName}>`
+          : `多选一/拍板/候选消歧用 <${plugin.tagName} id="..." title="..."><question id="q1" multi="false" allow-other="true"><prompt>...</prompt><option value="..." recommended="true">...</option></question></${plugin.tagName}>`
+      );
     } else if (plugin.id === BUILTIN_CONFIRM_ACTION_PLUGIN_ID) {
       parts.push(`高风险/关键操作确认用 <${plugin.tagName} id="..." title="..." risk="low|medium|high"><summary>...</summary></${plugin.tagName}>`);
     } else {
       parts.push(`「${plugin.name}」用 <${plugin.tagName} ...>`);
     }
   }
-  return `[AgentDock 交互卡片提醒] 本轮若需用户拍板、多选一或确认，请在回复最末尾直接附带对应原生 XML 块（不要放进代码块，不要手写纯文本 A/B/C）：${parts.join('；')}；无需决策时不要输出。`;
+  if (askUserQuestionPromptMode === 'strict' && hasAskPlugin) {
+    return `[AgentDock 交互卡片提醒] 【强制规则】只要本轮需要向用户提问、澄清需求、多选一或确认决策，必须在回复最末尾直接附带对应原生 XML 块（不要放进代码块，不要在正文重复列纯文本 1./2./3. 或 A/B/C，输出后立即结束本轮）：${parts.join('；')}；仅纯闲聊/纯只读结论/无需回复时不出卡。`;
+  }
+  return `[AgentDock 交互卡片提醒] 本轮若需用户拍板、多选一或确认，请在回复最末尾直接附带对应原生 XML 块（不要放进代码块，不要在正文重复列纯文本 1./2./3. 或 A/B/C，输出后立即结束本轮）：${parts.join('；')}；无需决策时不要输出。`;
 }
 
 export class OutputPluginService {
@@ -354,13 +373,36 @@ export class OutputPluginService {
     };
   }
 
+  getAskUserQuestionPromptMode(): AskUserQuestionPromptMode {
+    return this.options.askUserQuestionPromptMode ?? resolveAskUserQuestionPromptMode(this.options.env);
+  }
+
+  resolveAskUserQuestionPromptModeState(): ResolvedAskUserQuestionPromptMode | { mode: AskUserQuestionPromptMode; source: 'config' } {
+    if (this.options.askUserQuestionPromptMode) {
+      const fromEnv = resolveAskUserQuestionPromptModeFromEnv(this.options.env);
+      if (fromEnv.mode === this.options.askUserQuestionPromptMode) {
+        return fromEnv;
+      }
+      return { mode: this.options.askUserQuestionPromptMode, source: 'config' };
+    }
+    return resolveAskUserQuestionPromptModeFromEnv(this.options.env);
+  }
+
+  private promptContext(): OutputPluginPromptContext {
+    return {
+      askUserQuestionPromptMode: this.getAskUserQuestionPromptMode(),
+      ...(this.options.env ? { env: this.options.env } : {})
+    };
+  }
+
   async globalState(): Promise<OutputPluginsGlobalState> {
     return readOutputPluginsGlobalConfig(this.options.config);
   }
 
   async catalog(): Promise<OutputPluginsCatalogSnapshot> {
     const state = await this.globalState();
-    const plugins: OutputPluginCatalogItem[] = this.registry.listMetadata().map(meta => ({
+    const promptContext = this.promptContext();
+    const plugins: OutputPluginCatalogItem[] = this.registry.listMetadata(promptContext).map(meta => ({
       ...meta,
       globalEnabled: resolveOutputPluginEnabled(meta.id, {
         defaultEnabled: meta.defaultEnabled,
@@ -556,6 +598,7 @@ export class OutputPluginService {
     if (!plugins.length) return undefined;
 
     const effectiveChannel = this.resolveEffectiveChannel(session, undefined, { channel: options?.channel });
+    const promptContext = this.promptContext();
     const markInjected = options?.markInjected !== false;
     let sessionMap = markInjected ? this.sessionPluginStates.get(session.id) : undefined;
     let markedInteractive = false;
@@ -577,7 +620,7 @@ export class OutputPluginService {
         sessionMap.set(plugin.id, 'enabled');
         if (plugin.capabilities.interactive) markedInteractive = true;
       }
-      const guidance = resolvePluginPromptInstruction(plugin).trim();
+      const guidance = resolvePluginPromptInstruction(plugin, promptContext).trim();
       if (guidance) blocks.push(guidance);
     }
     if (markInjected && markedInteractive) {
@@ -607,6 +650,7 @@ export class OutputPluginService {
     if (!plugins.length) return prompt;
 
     const effectiveChannel = this.resolveEffectiveChannel(session, origin, context);
+    const promptContext = this.promptContext();
     let sessionMap = this.sessionPluginStates.get(session.id);
     const prefixes: string[] = [];
     const enabledInteractivePlugins: OutputPluginDefinition[] = [];
@@ -631,7 +675,7 @@ export class OutputPluginService {
           sessionMap = this.ensureSessionStateMap(session.id);
         }
         sessionMap.set(plugin.id, 'enabled');
-        const guidance = resolvePluginPromptInstruction(plugin).trim();
+        const guidance = resolvePluginPromptInstruction(plugin, promptContext).trim();
         if (guidance) {
           prefixes.push(guidance);
           if (plugin.capabilities.interactive) injectedFullInteractive = true;
@@ -684,7 +728,10 @@ export class OutputPluginService {
           : LONG_SESSION_REMINDER_TOKEN_GROWTH;
 
         if (nextTurns >= turnThreshold || tokenGrowth >= tokenThreshold) {
-          const reminder = buildInteractivePluginsReminder(enabledInteractivePlugins);
+          const reminder = buildInteractivePluginsReminder(
+            enabledInteractivePlugins,
+            promptContext.askUserQuestionPromptMode
+          );
           if (reminder) prefixes.push(reminder);
           this.setSessionReminderState(session.id, {
             turnsSinceActivePrompt: 0,

@@ -141,4 +141,16 @@ describe('working directory configuration', () => {
     const configured = loadConfig({ AGENTDOCK_DEFAULT_CWD: '/tmp/agent-buddy-project', AGENTDOCK_AGENTS_JSON: JSON.stringify([custom]) });
     expect(configured.agents.find(agent => agent.id === 'custom')?.cwd).toBe('/tmp/custom-agent-project');
   });
+
+  it('defaults askUserQuestionPromptMode to default and honors AGENTDOCK_ASK_USER_QUESTION_MODE / STRICT env switches', () => {
+    expect(loadConfig({}).askUserQuestionPromptMode).toBe('default');
+    expect(loadConfig({ AGENTDOCK_ASK_USER_QUESTION_MODE: 'strict' }).askUserQuestionPromptMode).toBe('strict');
+    expect(loadConfig({ AGENTDOCK_ASK_USER_QUESTION_STRICT: 'true' }).askUserQuestionPromptMode).toBe('strict');
+    expect(loadConfig({ AGENTDOCK_ASK_USER_QUESTION_STRICT: '1' }).askUserQuestionPromptMode).toBe('strict');
+    expect(loadConfig({ AGENTDOCK_ASK_USER_QUESTION_STRICT: 'false' }).askUserQuestionPromptMode).toBe('default');
+    expect(loadConfig({
+      AGENTDOCK_ASK_USER_QUESTION_MODE: 'default',
+      AGENTDOCK_ASK_USER_QUESTION_STRICT: 'true'
+    }).askUserQuestionPromptMode).toBe('default');
+  });
 });

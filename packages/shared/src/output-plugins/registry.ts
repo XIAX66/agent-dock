@@ -9,6 +9,7 @@ import {
   type OutputPluginDefinition,
   type OutputPluginMetadata,
   type OutputPluginParseResult,
+  type OutputPluginPromptContext,
   type OutputPluginStreamingSplit
 } from './types.js';
 import { detectPendingStreamingXmlTag, extractTrailingXmlBlock, maskProtectedMarkdown } from './xml-utils.js';
@@ -133,7 +134,7 @@ export class OutputPluginRegistry {
     });
   }
 
-  listMetadata(): Array<OutputPluginMetadata & { promptInstruction: string }> {
+  listMetadata(context?: OutputPluginPromptContext): Array<OutputPluginMetadata & { promptInstruction: string }> {
     return this.list().map(plugin => {
       const channels = resolveOutputPluginChannels(plugin);
       return {
@@ -154,7 +155,7 @@ export class OutputPluginRegistry {
         ...(plugin.interactionOrigin ? { interactionOrigin: plugin.interactionOrigin } : {}),
         ...(plugin.declarative ? { declarative: plugin.declarative } : {}),
         ...(plugin.sourcePath ? { sourcePath: plugin.sourcePath } : {}),
-        promptInstruction: resolvePluginPromptInstruction(plugin)
+        promptInstruction: resolvePluginPromptInstruction(plugin, context)
       };
     });
   }

@@ -34,6 +34,7 @@ import {
   parseConfirmActionInteraction,
   resolveOutputPluginChannels,
   resolveOutputPluginEnabled,
+  resolvePluginPromptInstruction,
   richBlocksOutputPlugin,
   serializeAskUserQuestionAnswer,
   serializeConfirmActionInteraction,
@@ -645,5 +646,30 @@ describe('output-plugins shared contract & registry', () => {
     const confirmWithProseAfter = `<agentdock-confirm-action id="confirm_mid" title="确认"><summary>S</summary></agentdock-confirm-action><ctrl46>\n以上仅作格式展示`;
     expect(registry.parseTrailingOutput(confirmWithProseAfter)).toBeNull();
     expect(registry.splitStreamingOutput(confirmWithProseAfter, false).kind).toBe('none');
+  });
+
+  it('passes prompt context through resolvePluginPromptInstruction and registry.listMetadata for AskUserQuestion mode switching', () => {
+    const registry = createDefaultOutputPluginRegistry();
+
+    const defaultInstruction = resolvePluginPromptInstruction(askUserQuestionOutputPlugin);
+    expect(defaultInstruction).not.toContain('【强制规则】');
+    expect(defaultInstruction).toContain('输出该块后必须立即结束当前回合');
+
+    const strictByMode = resolvePluginPromptInstruction(askUserQuestionOutputPlugin, {
+      askUserQuestionPromptMode: 'strict'
+    });
+    expect(strictByMode).toContain('【强制规则】');
+    expect(strictByMode).toContain('需求澄清与信息收集');
+
+    const strictByEnv = resolvePluginPromptInstruction(askUserQuestionOutputPlugin, {
+      env: { AGENTDOCK_ASK_USER_QUESTION_STRICT: 'true' }
+    });
+    expect(strictByEnv).toBe(strictByMode);
+
+    const defaultMeta = registry.listMetadata().find(item => item.id === BUILTIN_ASK_USER_QUESTION_PLUGIN_ID);
+    const strictMeta = registry.listMetadata({ askUserQuestionPromptMode: 'strict' })
+      .find(item => item.id === BUILTIN_ASK_USER_QUESTION_PLUGIN_ID);
+    expect(defaultMeta?.promptInstruction).toBe(defaultInstruction);
+    expect(strictMeta?.promptInstruction).toBe(strictByMode);
   });
 });

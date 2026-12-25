@@ -1,5 +1,8 @@
 import { z } from 'zod';
-import { DEFAULT_ASK_USER_QUESTION_CONFIG } from '../ask-user-question.js';
+import {
+  DEFAULT_ASK_USER_QUESTION_CONFIG,
+  type AskUserQuestionPromptMode
+} from '../ask-user-question.js';
 
 /** 首个内置纯 XML 交互插件（AskUserQuestion）的规范 ID。 */
 export const BUILTIN_ASK_USER_QUESTION_PLUGIN_ID = 'builtin:ask-user-question';
@@ -207,6 +210,12 @@ export type OutputPluginStreamingSplit<TSpec = unknown> =
   | { kind: 'pending'; pluginId: string; tagName: string; proseText: string; partialTitle?: string }
   | { kind: 'complete'; pluginId: string; tagName: string; proseText: string; spec: TSpec; rawXml: string };
 
+/** 运行时解析输出插件提示词时透传的可选上下文（如环境变量驱动的 AskUserQuestion 引导模式）。 */
+export interface OutputPluginPromptContext {
+  askUserQuestionPromptMode?: AskUserQuestionPromptMode;
+  env?: Record<string, string | undefined>;
+}
+
 /**
  * 统一纯 XML 交互输出插件契约（零 MCP、零 Tool、全 Agent CLI 通用）：
  * - 共享层负责元数据、按需提示词、代码围栏免疫解析、交互序列化与搜索索引；
@@ -215,7 +224,7 @@ export type OutputPluginStreamingSplit<TSpec = unknown> =
  */
 export interface OutputPluginDefinition<TSpec = unknown, TInteraction = unknown> extends OutputPluginMetadata {
   /** 仅当当前会话启用该插件时按需拼装注入给 Agent；关闭不消耗任何 Token。 */
-  promptInstruction: string | (() => string);
+  promptInstruction: string | ((context?: OutputPluginPromptContext) => string);
   /** 活跃会话中途关闭该插件时下发的一次性短提醒。 */
   disabledNotice?: string | (() => string);
   /** 当会话/本轮投递到该插件不支持的通道（如飞书）时，向模型下发的通道护栏提醒。 */
@@ -279,9 +288,12 @@ export function normalizeOutputPluginId(id: string): string {
   return trimmed;
 }
 
-export function resolvePluginPromptInstruction(plugin: Pick<OutputPluginDefinition, 'promptInstruction'>): string {
+export function resolvePluginPromptInstruction(
+  plugin: Pick<OutputPluginDefinition, 'promptInstruction'>,
+  context?: OutputPluginPromptContext
+): string {
   return typeof plugin.promptInstruction === 'function'
-    ? plugin.promptInstruction()
+    ? plugin.promptInstruction(context)
     : plugin.promptInstruction;
 }
 

@@ -396,4 +396,26 @@ describe('AskUserQuestionService', () => {
       await app.close();
     }
   });
+
+  it('forwards env and askUserQuestionPromptMode options through AskUserQuestionService facade', async () => {
+    const config = createMemoryConfig();
+    const defaultFacade = new AskUserQuestionService({ config, env: {} });
+    const defaultPrompt = await defaultFacade.promptForSession(makeSession({ id: 'ses_facade_default' }), '确认配置');
+    expect(defaultPrompt).toContain('[AgentDock 用户询问卡片协议]');
+    expect(defaultPrompt).not.toContain('【强制规则】');
+
+    const strictFacade = new AskUserQuestionService({
+      config,
+      env: { AGENTDOCK_ASK_USER_QUESTION_STRICT: 'true' }
+    });
+    const strictPrompt = await strictFacade.promptForSession(makeSession({ id: 'ses_facade_strict' }), '帮我梳理需求');
+    expect(strictPrompt).toContain('[AgentDock 用户询问卡片协议]');
+    expect(strictPrompt).toContain('【强制规则】');
+
+    // 会话级关闭时，即使开启强引导模式也保持零注入
+    expect(await strictFacade.promptForSession(
+      makeSession({ id: 'ses_facade_off', askUserQuestionEnabled: false }),
+      '不要出卡'
+    )).toBe('不要出卡');
+  });
 });

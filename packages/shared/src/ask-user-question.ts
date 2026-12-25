@@ -17,6 +17,100 @@ export const ASK_USER_QUESTION_XML_TAG = 'agentdock-ask-user-question';
 export const ASK_USER_QUESTION_ANSWER_ORIGIN = 'ask-user-question-answer';
 export const ASK_USER_QUESTION_CONFIG_KEY = 'ask_user_question.config';
 
+/** AskUserQuestion 引导提示词模式：`default` 保持克制基调，`strict` 为高触发率强引导模式（默认关闭）。 */
+export const askUserQuestionPromptModes = ['default', 'strict'] as const;
+export type AskUserQuestionPromptMode = (typeof askUserQuestionPromptModes)[number];
+export const DEFAULT_ASK_USER_QUESTION_PROMPT_MODE: AskUserQuestionPromptMode = 'default';
+
+/** 环境变量（主）：显式控制 AskUserQuestion 引导模式（`default` | `strict`，默认 `default`）。 */
+export const ASK_USER_QUESTION_MODE_ENV_KEY = 'AGENTDOCK_ASK_USER_QUESTION_MODE';
+/** 环境变量（布尔开关别名）：开启 AskUserQuestion 强引导模式（`true`/`1`/`yes`/`on` 生效，默认关闭）。 */
+export const ASK_USER_QUESTION_STRICT_ENV_KEY = 'AGENTDOCK_ASK_USER_QUESTION_STRICT';
+
+export type AskUserQuestionPromptModeEnvKey =
+  | typeof ASK_USER_QUESTION_MODE_ENV_KEY
+  | typeof ASK_USER_QUESTION_STRICT_ENV_KEY;
+
+export type AskUserQuestionPromptModeSource = 'default' | 'env';
+
+export interface ResolvedAskUserQuestionPromptMode {
+  mode: AskUserQuestionPromptMode;
+  source: AskUserQuestionPromptModeSource;
+  envKey?: AskUserQuestionPromptModeEnvKey;
+}
+
+export interface AskUserQuestionPromptGuidanceOptions {
+  /** 显式指定引导模式；缺省时若传入 `env` 则按环境开关解析，否则使用 `default`。 */
+  mode?: AskUserQuestionPromptMode;
+  /** 可选环境变量映射，便于调用方或配置层无副作用注入解析。 */
+  env?: Record<string, string | undefined>;
+}
+
+export function isAskUserQuestionPromptMode(value: unknown): value is AskUserQuestionPromptMode {
+  return value === 'default' || value === 'strict';
+}
+
+/** 解析 `AGENTDOCK_ASK_USER_QUESTION_MODE` 枚举值；空串或未知值返回 `undefined`。 */
+export function parseAskUserQuestionPromptMode(value: string | null | undefined): AskUserQuestionPromptMode | undefined {
+  const normalized = value?.trim().toLowerCase();
+  if (!normalized) return undefined;
+  if (normalized === 'default' || normalized === 'strict') return normalized;
+  return undefined;
+}
+
+/** 解析 `AGENTDOCK_ASK_USER_QUESTION_STRICT` 布尔开关值（与 AgentDock 既有 env 布尔习惯保持一致）。 */
+export function parseAskUserQuestionStrictEnvFlag(value: string | null | undefined): boolean | undefined {
+  const normalized = value?.trim().toLowerCase();
+  if (!normalized) return undefined;
+  if (normalized === 'true' || normalized === '1' || normalized === 'yes' || normalized === 'on') return true;
+  if (normalized === 'false' || normalized === '0' || normalized === 'no' || normalized === 'off') return false;
+  return undefined;
+}
+
+function readRuntimeProcessEnv(): Record<string, string | undefined> | undefined {
+  const maybeProcess = (globalThis as { process?: { env?: Record<string, string | undefined> } }).process;
+  return maybeProcess?.env;
+}
+
+/**
+ * 集中解析 AskUserQuestion 提示词引导模式的环境变量开关（便于后续与统一 Env Registry 整合）：
+ * 1. 优先读取 `AGENTDOCK_ASK_USER_QUESTION_MODE`（`default` | `strict`）；
+ * 2. 未设置或不可识别时回退读取布尔开关 `AGENTDOCK_ASK_USER_QUESTION_STRICT`（`true`/`1`/`yes`/`on` -> `strict`）；
+ * 3. 默认关闭强引导，返回 `default`。
+ */
+export function resolveAskUserQuestionPromptModeFromEnv(
+  env?: Record<string, string | undefined>
+): ResolvedAskUserQuestionPromptMode {
+  const sourceEnv = env ?? readRuntimeProcessEnv();
+  const explicitMode = parseAskUserQuestionPromptMode(sourceEnv?.[ASK_USER_QUESTION_MODE_ENV_KEY]);
+  if (explicitMode !== undefined) {
+    return {
+      mode: explicitMode,
+      source: 'env',
+      envKey: ASK_USER_QUESTION_MODE_ENV_KEY
+    };
+  }
+  const strictFlag = parseAskUserQuestionStrictEnvFlag(sourceEnv?.[ASK_USER_QUESTION_STRICT_ENV_KEY]);
+  if (strictFlag !== undefined) {
+    return {
+      mode: strictFlag ? 'strict' : 'default',
+      source: 'env',
+      envKey: ASK_USER_QUESTION_STRICT_ENV_KEY
+    };
+  }
+  return {
+    mode: DEFAULT_ASK_USER_QUESTION_PROMPT_MODE,
+    source: 'default'
+  };
+}
+
+/** 便捷入口：直接返回当前生效的 AskUserQuestion 引导模式（默认 `default`）。 */
+export function resolveAskUserQuestionPromptMode(
+  env?: Record<string, string | undefined>
+): AskUserQuestionPromptMode {
+  return resolveAskUserQuestionPromptModeFromEnv(env).mode;
+}
+
 export const askUserQuestionConfigSchema = z.object({
   askUserQuestionXmlEnabled: z.boolean().default(true)
 });
@@ -138,11 +232,7 @@ export function isAskUserQuestionSkipped(
   return Boolean(payload && (payload.status === 'skipped' || payload.skipped === true));
 }
 
-/** 简明 XML 协议提示词：仅在真正需要用户拍板/多选一/确认偏好时才在回答最末尾输出。 */
-export function buildAskUserQuestionPromptGuidance(): string {
-  return `[AgentDock 用户询问卡片协议]
-仅在真正需要用户拍板、多选一、或确认关键偏好/参数才能继续时，才在你本轮回答的**最末尾**附带一个 \`<${ASK_USER_QUESTION_XML_TAG}>\` XML 块；常规问答、闲聊或无需决策时绝不使用，也不要在正文中复述 XML 语法。
-格式（必须位于回复最后，不要放进代码块）：
+const ASK_USER_QUESTION_XML_FORMAT_AND_RULES = `格式（必须位于回复最后，不要放进代码块）：
 <${ASK_USER_QUESTION_XML_TAG} id="简短唯一ID" title="可选卡片标题">
   <question id="q1" multi="false" allow-other="true">
     <prompt>具体问题</prompt>
@@ -150,7 +240,39 @@ export function buildAskUserQuestionPromptGuidance(): string {
     <option value="opt_b" description="可选简短说明">选项文案</option>
   </question>
 </${ASK_USER_QUESTION_XML_TAG}>
-规则：id/value 简短且唯一；支持 1~4 个 <question>；multi="true" 允许多选；allow-other="true" 允许自定义填写；单选最多标记 1 个 recommended="true"。标签必须成对完整闭合（例如 <prompt>…</prompt>），不要用 HTML 的 </p> 代替 </prompt>。`;
+规则：id/value 简短且唯一；支持 1~4 个 <question>，建议每题不超过 8 个 <option>；multi="true" 允许多选；allow-other="true" 允许自定义填写；单选最多标记 1 个 recommended="true"。标签必须成对完整闭合（例如 <prompt>…</prompt>），不要用 HTML 的 </p> 代替 </prompt>。输出该块后必须立即结束当前回合，不要再调用工具或追加正文。`;
+
+function buildDefaultAskUserQuestionPromptGuidance(): string {
+  return `[AgentDock 用户询问卡片协议]
+仅在真正需要用户拍板、多选一、或确认关键偏好/参数才能继续时，才在你本轮回答的**最末尾**附带一个 \`<${ASK_USER_QUESTION_XML_TAG}>\` XML 块，避免仅用纯文本 1./2./3. 或 A/B/C 列表提问。
+正文与边界：出卡时正文仅用 1~2 句简短交代已锁定的背景或阶段性结论，把 1~4 个具体问题与选项收敛进末尾卡片，不在正文中用纯文本重复罗列同一批问题，也不复述 XML 语法；纯闲聊、确定性单句问答、纯只读结论、纯通知或无需用户回复即可继续执行时绝不使用。
+${ASK_USER_QUESTION_XML_FORMAT_AND_RULES}`;
+}
+
+function buildStrictAskUserQuestionPromptGuidance(): string {
+  return `[AgentDock 用户询问卡片协议]
+【强制规则】只要本轮需要向用户提问、澄清需求或确认决策，必须在本轮回答的**最末尾**输出一个 \`<${ASK_USER_QUESTION_XML_TAG}>\` XML 块，避免仅用纯文本 1./2./3. 或 A/B/C 列表提问。
+适用场景：需求澄清与信息收集（含用户主动要求「问我几个问题 / 帮我梳理」）、事项分流与推进范围/深度选择、方案多选一/技术拍板/关键参数与偏好确认（推荐每题配 2~5 个快捷选项并开启 allow-other="true" 兼顾自由输入）。
+正文与分工：正文仅用 1~2 句简短交代已锁定的背景或阶段性结论，把 1~4 个具体问题与选项完整收敛进末尾卡片，不在正文中用纯文本重复罗列同一批问题，也不复述 XML 语法。
+不出卡边界：仅在纯闲聊、确定性单句问答、纯只读结论、纯通知或无需用户回复即可继续执行时不出卡。
+${ASK_USER_QUESTION_XML_FORMAT_AND_RULES}`;
+}
+
+/**
+ * 简明 XML 协议提示词：
+ * - `default`（默认）：保持克制基调，同时吸收正文不重复列题、不出卡边界与输出后立即结束回合等低副作用约束；
+ * - `strict`（可选强引导）：明确强制规则与高频出卡场景，提升多模型出卡触发率。
+ * 保持无参调用向后兼容（默认返回 `default` 版）；调用点或配置层可显式传入 `mode` 或 `env`。
+ */
+export function buildAskUserQuestionPromptGuidance(options?: AskUserQuestionPromptGuidanceOptions): string {
+  const mode = options?.mode && isAskUserQuestionPromptMode(options.mode)
+    ? options.mode
+    : options?.env
+      ? resolveAskUserQuestionPromptMode(options.env)
+      : DEFAULT_ASK_USER_QUESTION_PROMPT_MODE;
+  return mode === 'strict'
+    ? buildStrictAskUserQuestionPromptGuidance()
+    : buildDefaultAskUserQuestionPromptGuidance();
 }
 
 /** 开关关闭后对已注入过协议的活跃会话下发的一次性短提醒。 */

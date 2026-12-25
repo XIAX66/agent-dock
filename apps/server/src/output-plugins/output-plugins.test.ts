@@ -1168,4 +1168,114 @@ describe('OutputPluginService & local declarative plugin loader', () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it('supports default vs env-controlled strict AskUserQuestion prompt guidance across catalog, main/side injection, reminders, and disabled boundaries', async () => {
+    const config = createMemoryConfig();
+
+    // 1. 默认模式（未设置环境变量或显式 default）：克制引导，不包含【强制规则】
+    const defaultService = new OutputPluginService({
+      config,
+      env: {},
+      disableLocalPlugins: true
+    });
+    expect(defaultService.getAskUserQuestionPromptMode()).toBe('default');
+    expect(defaultService.resolveAskUserQuestionPromptModeState()).toEqual({ mode: 'default', source: 'default' });
+
+    const defaultCatalogItem = (await defaultService.catalog()).plugins
+      .find(item => item.id === BUILTIN_ASK_USER_QUESTION_PLUGIN_ID);
+    expect(defaultCatalogItem?.promptInstruction).not.toContain('【强制规则】');
+    expect(defaultCatalogItem?.promptInstruction).toContain('输出该块后必须立即结束当前回合');
+
+    const defaultMainInit = await defaultService.initialSystemPromptForSession(
+      makeSession({ id: 'ses_default_main', source: 'assistant-main' })
+    );
+    expect(defaultMainInit).toContain('[AgentDock 用户询问卡片协议]');
+    expect(defaultMainInit).not.toContain('【强制规则】');
+
+    const defaultSideTurn = await defaultService.promptForSession(
+      makeSession({ id: 'ses_default_side', source: 'assistant' }),
+      '帮我实现这个需求'
+    );
+    expect(defaultSideTurn).toContain('[AgentDock 用户询问卡片协议]');
+    expect(defaultSideTurn).not.toContain('【强制规则】');
+    expect(defaultSideTurn).toContain('纯闲聊、确定性单句问答、纯只读结论');
+
+    // 2. 通过 AGENTDOCK_ASK_USER_QUESTION_MODE=strict 开启强引导模式
+    const strictByMode = new OutputPluginService({
+      config,
+      env: { AGENTDOCK_ASK_USER_QUESTION_MODE: 'strict' },
+      disableLocalPlugins: true
+    });
+    expect(strictByMode.getAskUserQuestionPromptMode()).toBe('strict');
+    expect(strictByMode.resolveAskUserQuestionPromptModeState()).toEqual({
+      mode: 'strict',
+      source: 'env',
+      envKey: 'AGENTDOCK_ASK_USER_QUESTION_MODE'
+    });
+
+    const strictCatalogItem = (await strictByMode.catalog()).plugins
+      .find(item => item.id === BUILTIN_ASK_USER_QUESTION_PLUGIN_ID);
+    expect(strictCatalogItem?.promptInstruction).toContain('【强制规则】');
+    expect(strictCatalogItem?.promptInstruction).toContain('需求澄清与信息收集');
+
+    const strictMainSession = makeSession({
+      id: 'ses_strict_main',
+      source: 'assistant-main',
+      outputPlugins: { [BUILTIN_CONFIRM_ACTION_PLUGIN_ID]: false }
+    });
+    const strictMainInit = await strictByMode.initialSystemPromptForSession(strictMainSession);
+    expect(strictMainInit).toContain('【强制规则】');
+    expect(strictMainInit).not.toContain(`<${CONFIRM_ACTION_XML_TAG}`);
+
+    // 长会话防衰减提醒同步携带强引导口吻
+    expect(await strictByMode.promptForSession(strictMainSession, '普通对话 1', 'user')).toBe('普通对话 1');
+    expect(await strictByMode.promptForSession(strictMainSession, '普通对话 2', 'user')).toBe('普通对话 2');
+    const strictReminderTurn = await strictByMode.promptForSession(strictMainSession, '督办：侧边会话需确认', 'injected');
+    expect(strictReminderTurn).toContain('[AgentDock 交互卡片提醒]');
+    expect(strictReminderTurn).toContain('【强制规则】');
+    expect(strictReminderTurn).toContain('输出后立即结束本轮');
+
+    // 3. 通过布尔别名 AGENTDOCK_ASK_USER_QUESTION_STRICT=true 开启强引导模式，并验证注入边界不放松
+    const strictByBool = new OutputPluginService({
+      config,
+      env: { AGENTDOCK_ASK_USER_QUESTION_STRICT: 'true' },
+      disableLocalPlugins: true
+    });
+    expect(strictByBool.resolveAskUserQuestionPromptModeState()).toEqual({
+      mode: 'strict',
+      source: 'env',
+      envKey: 'AGENTDOCK_ASK_USER_QUESTION_STRICT'
+    });
+
+    const strictSideTurn = await strictByBool.promptForSession(
+      makeSession({ id: 'ses_strict_side', source: 'assistant' }),
+      '问我几个问题帮我梳理需求'
+    );
+    expect(strictSideTurn).toContain('【强制规则】');
+    expect(strictSideTurn.endsWith('问我几个问题帮我梳理需求')).toBe(true);
+
+    // 边界：非交互来源、maintenance/handoff 轮次、以及关闭插件开关的会话仍保持零注入
+    expect(await strictByBool.promptForSession(makeSession({ id: 'ses_router', source: 'router' }), 'route')).toBe('route');
+    expect(await strictByBool.promptForSession(makeSession({ id: 'ses_avatar', source: 'lark-avatar' }), 'reply')).toBe('reply');
+    expect(await strictByBool.promptForSession(makeSession({ id: 'ses_maint' }), 'clean', 'maintenance')).toBe('clean');
+    expect(await strictByBool.promptForSession(makeSession({ id: 'ses_handoff' }), 'handover', 'handoff')).toBe('handover');
+    const disabledAsk = makeSession({
+      id: 'ses_ask_off',
+      outputPlugins: { [BUILTIN_ASK_USER_QUESTION_PLUGIN_ID]: false, [BUILTIN_CONFIRM_ACTION_PLUGIN_ID]: false }
+    });
+    expect(await strictByBool.initialSystemPromptForSession(disabledAsk)).toBeUndefined();
+    expect(await strictByBool.promptForSession(disabledAsk, '纯文本提问')).toBe('纯文本提问');
+
+    // 4. 显式配置项 askUserQuestionPromptMode 优先覆盖环境变量
+    const overriddenToDefault = new OutputPluginService({
+      config,
+      env: { AGENTDOCK_ASK_USER_QUESTION_STRICT: 'true' },
+      askUserQuestionPromptMode: 'default',
+      disableLocalPlugins: true
+    });
+    expect(overriddenToDefault.getAskUserQuestionPromptMode()).toBe('default');
+    expect(overriddenToDefault.resolveAskUserQuestionPromptModeState()).toEqual({ mode: 'default', source: 'config' });
+    const overriddenPrompt = await overriddenToDefault.promptForSession(makeSession({ id: 'ses_ovr' }), '确认方向');
+    expect(overriddenPrompt).not.toContain('【强制规则】');
+  });
 });
