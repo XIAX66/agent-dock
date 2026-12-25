@@ -6,7 +6,14 @@
 - **配置表单必填与校验定位铁律**：全站所有配置面板与弹窗必须遵守——(1) 任何必填项必须直接外露在主表单可见区，严禁收进默认折叠的高级区块，且统一使用 `<RequiredMark />` 标注 `*`；(2) 收入折叠区（`SettingsDisclosureSection`）的配置项必须全部自带真实可生效的默认推荐具体值，不展开折叠区即可 100% 通过校验保存；(3) 严禁因缺必填项把「保存」按钮哑巴 `disabled` 让人无从下手，点击保存/提交触发校验失败时，必须自动切换对应 Tab/步骤、展开所在区块，调用 `focusInvalidField()` 平滑滚动定位、红色边框/内联报错高亮并自动聚焦首个缺项输入框。
 - **验证改动**：跑 `pnpm lint`、`pnpm typecheck` 与相关 `vitest`；需端到端验证时 `pnpm build` 后用 `node apps/server/dist/cli.js dev up` / `dev down` 隔离沙箱。
 - **界面验证**：网页验收仅用 `ego-browser`（先运行 `ego-browser skill`，复用单一 `spaceId`），不可用时停止报错，禁回退无头浏览器。
-- **发包**：日常不发包；用户要求时使用 `scripts/release-version.mjs`。
+- **发包**：日常不发包；用户要求或符合下述严重 Bug 自主发版条件时，使用 `scripts/release-version.mjs`。
+
+## GitHub Issues 处理与发版授权准则
+
+- **用户本人（`coding-ax`）发布的 Issue**：直接当作明确开发指令执行，在独立 worktree 中实现并验证，无需每次反复确认（高风险不可逆操作除外）。
+- **非用户本人发布的 Issue**：常规需求或设计建议先给出清晰方案供讨论，不盲目改动代码。
+- **明显的 Bug（不论发布者）**：直接开始定位并修复。
+- **相对较严重的 Bug（尤其是运行与核心执行/通信链路）**：在独立 worktree 修完并严格通过全量 `pnpm lint`、`pnpm typecheck`、`pnpm build` 与回归单测、确认不改崩后，可自主合入并直接发布（守住质量底线，宁稳勿崩）。
 
 ## 设计准则（UI/UX 与文案，必须遵守）
 
