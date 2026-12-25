@@ -404,7 +404,7 @@ export function registerAssistantRoutes(
     }
   });
 
-  app.post<{ Body: { sessionId?: string; title?: string; notes?: string; doneWhen?: string[]; expectMinutes?: number; from?: string } }>('/api/assistant/tasks/adopt', async request => {
+  app.post<{ Body: { sessionId?: string; title?: string; notes?: string; doneWhen?: string[]; expectMinutes?: number; reopen?: boolean; from?: string } }>('/api/assistant/tasks/adopt', async request => {
     assertMain(assistant, request.body?.from);
     await assistant.lifecycle.assertNoSystemRound(request.body?.from, '接管普通会话');
     const body = request.body ?? {};
@@ -422,6 +422,19 @@ export function registerAssistantRoutes(
       ...(body.notes?.trim() ? { notes: body.notes.trim() } : {}),
       ...(doneWhen ? { doneWhen } : {}),
       ...(body.expectMinutes === undefined ? {} : { expectMinutes: body.expectMinutes }),
+      ...(body.reopen === true ? { reopen: true } : {}),
+      ...(body.from?.trim() ? { from: body.from.trim() } : {})
+    });
+  });
+
+  app.post<{ Params: { id: string }; Body: { stageTitle?: string | null; stage?: string | null; notes?: string; from?: string } }>('/api/assistant/tasks/:id/reopen', async request => {
+    assistant.assertTaskOwnership(request.params.id, request.body?.from);
+    await assistant.lifecycle.assertNoSystemRound(request.body?.from, '重开事项');
+    const body = request.body ?? {};
+    const stageTitle = body.stageTitle !== undefined ? body.stageTitle : body.stage;
+    return await assistant.reopenTask(request.params.id, {
+      ...(stageTitle !== undefined ? { stageTitle } : {}),
+      ...(body.notes?.trim() ? { notes: body.notes.trim() } : {}),
       ...(body.from?.trim() ? { from: body.from.trim() } : {})
     });
   });

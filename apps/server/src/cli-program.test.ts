@@ -505,17 +505,22 @@ describe('AgentDock CLI', () => {
     expect(herderStatus).toHaveBeenCalledWith(expect.objectContaining({ socket: '/tmp/h.sock', json: true }));
   });
 
-  it('parses task adopt, task release, and session list adoption filters', async () => {
+  it('parses task adopt, task reopen, task release, and session list adoption filters', async () => {
     const taskAdopt = vi.fn();
+    const taskReopen = vi.fn();
     const taskRelease = vi.fn();
     const sessionList = vi.fn();
-    const program = createCliProgram('0.3.34', { taskAdopt, taskRelease, sessionList });
+    const program = createCliProgram('0.3.34', { taskAdopt, taskReopen, taskRelease, sessionList });
 
     await program.parseAsync([
       'node', 'agent-dock', 'task', 'adopt', 'ses_ordinary_1',
       '--title', '接管排查', '--notes', '跟进问题', '--notes-file', '/tmp/n.md',
       '--done-when', '单测绿灯', '--done-when', '沙箱验证通过',
-      '--expect-minutes', '20', '--from', 'ses_main', '--json'
+      '--expect-minutes', '20', '--reopen', '--from', 'ses_main', '--json'
+    ]);
+    await program.parseAsync([
+      'node', 'agent-dock', 'task', 'reopen', 'atask_1',
+      '--stage', '第二阶段', '--notes', '静默恢复', '--from', 'ses_main', '--json'
     ]);
     await program.parseAsync(['node', 'agent-dock', 'task', 'release', 'atask_1', '--from', 'ses_main', '--json']);
     await program.parseAsync(['node', 'agent-dock', 'session', 'list', '--unadopted', '--active', '--json']);
@@ -526,6 +531,13 @@ describe('AgentDock CLI', () => {
       notesFile: '/tmp/n.md',
       doneWhen: ['单测绿灯', '沙箱验证通过'],
       expectMinutes: '20',
+      reopen: true,
+      from: 'ses_main',
+      json: true
+    }));
+    expect(taskReopen).toHaveBeenCalledWith('atask_1', expect.objectContaining({
+      stage: '第二阶段',
+      notes: '静默恢复',
       from: 'ses_main',
       json: true
     }));

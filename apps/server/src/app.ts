@@ -1105,7 +1105,7 @@ export async function buildApp(runtime: AgentDockRuntime, options: BuildAppOptio
     if (clientMessageId && typeof runtime.peekRecentSendByClientMessageId === 'function') {
       const replay = await runtime.peekRecentSendByClientMessageId(request.params.id, clientMessageId);
       if (replay) {
-        assistantSendGuard?.onDispatched?.();
+        assistantSendGuard?.onDispatched?.(replay.id);
         return reply.code(202).send({ accepted: true, task: share ? redactTaskForShare(replay) : replay });
       }
     }
@@ -1125,7 +1125,7 @@ export async function buildApp(runtime: AgentDockRuntime, options: BuildAppOptio
     const task = origin || clientMessageId || expandedAgentPrompt
       ? await runtime.dispatch(request.params.id, prompt, mode, expandedAgentPrompt ?? prompt, undefined, origin, clientMessageId)
       : await runtime.dispatch(request.params.id, prompt, mode);
-    assistantSendGuard?.onDispatched?.();
+    assistantSendGuard?.onDispatched?.(task.id);
     return reply.code(202).send({ accepted: true, task: share ? redactTaskForShare(task) : task });
   });
   // 会话名单独一条路由，不并进 /config：那个的语义是「真的去调 agent 切运行时配置」，

@@ -140,15 +140,16 @@ describe('session control CLI', () => {
       adopted: false
     });
 
-    // --adopted 返回已纳编会话并带 taskId / taskState
-    const adoptedJson = JSON.parse(await runSessionList({ database, adopted: true, json: true })) as Array<{ id: string; adopted: boolean; taskId: string | null; taskState: string | null; adoptable: boolean }>;
+    // --adopted 返回已纳编会话并带 taskId / taskState / reopenable
+    const adoptedJson = JSON.parse(await runSessionList({ database, adopted: true, json: true })) as Array<{ id: string; adopted: boolean; taskId: string | null; taskState: string | null; adoptable: boolean; reopenable: boolean }>;
     expect(adoptedJson).toHaveLength(1);
     expect(adoptedJson[0]).toMatchObject({
       id: 'other',
       adopted: true,
       taskId: adoptedTask.id,
       taskState: 'review',
-      adoptable: false
+      adoptable: false,
+      reopenable: false
     });
 
     // 文本模式也呈现主会话、已纳编标记与标题

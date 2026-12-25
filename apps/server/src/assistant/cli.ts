@@ -13,7 +13,10 @@ export interface TaskStartCliOptions extends AssistantCliOptions {
 }
 export interface TaskAdoptCliOptions extends AssistantCliOptions {
   title?: string; notes?: string; notesFile?: string; doneWhen?: string[];
-  expectMinutes?: string;
+  expectMinutes?: string; reopen?: boolean;
+}
+export interface TaskReopenCliOptions extends AssistantCliOptions {
+  stage?: string; notes?: string; notesFile?: string;
 }
 export interface TaskUpdateCliOptions extends AssistantCliOptions {
   title?: string; stage?: string; clearStage?: boolean;
@@ -117,9 +120,13 @@ function formatHuman(value: unknown): string {
   }
   if (record.task && typeof record.task === 'object') {
     const task = record.task as Record<string, unknown>;
-    const header = record.session && typeof record.session === 'object' && task.adopted
-      ? `🐾 已接管会话 ${String((record.session as Record<string, unknown>).id ?? task.sessionId ?? '')} → ${String(task.id ?? '')}「${displayTitleOf(task)}」\n`
-      : '';
+    const header = record.reopened === true
+      ? `🐾 已静默重开事项 ${String(task.id ?? '')}「${displayTitleOf(task)}」（未注入新消息，当前状态：${String(task.state ?? '')}）\n`
+      : record.alreadyOpen === true
+        ? `事项 ${String(task.id ?? '')}「${displayTitleOf(task)}」当前已处于活跃态（${String(task.state ?? '')}），无需重复重开\n`
+        : record.session && typeof record.session === 'object' && task.adopted
+          ? `🐾 已接管会话 ${String((record.session as Record<string, unknown>).id ?? task.sessionId ?? '')} → ${String(task.id ?? '')}「${displayTitleOf(task)}」\n`
+          : '';
     const base = `${header}${formatTask(task)}`;
     const extras: string[] = [];
     if (record.pendingInteraction && typeof record.pendingInteraction === 'object') {
@@ -323,8 +330,22 @@ export async function runTaskAdopt(sessionId: string, options: TaskAdoptCliOptio
     ...(notes?.trim() ? { notes: notes.trim() } : {}),
     ...(doneWhen.length ? { doneWhen } : {}),
     ...(expectMinutes === undefined ? {} : { expectMinutes }),
+    ...(options.reopen === true ? { reopen: true } : {}),
     ...fromFields(options.from)
   });
+  return print(result, options.json);
+}
+
+export async function runTaskReopen(id: string, options: TaskReopenCliOptions = {}): Promise<string> {
+  const target = id?.trim();
+  if (!target) throw new Error('task-id 必填');
+  const notes = readNotesOption(options.notes, options.notesFile);
+  const timeouts = resolveRemoteTaskTimeouts();
+  const result = await callDaemon(daemon(), `/api/assistant/tasks/${encodeURIComponent(target)}/reopen`, 'POST', {
+    ...(options.stage !== undefined ? { stageTitle: options.stage } : {}),
+    ...(notes?.trim() ? { notes: notes.trim() } : {}),
+    ...fromFields(options.from)
+  }, { timeoutMs: timeouts.cliTaskControlTimeoutMs });
   return print(result, options.json);
 }
 

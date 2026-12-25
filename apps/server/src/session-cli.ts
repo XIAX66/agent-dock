@@ -538,6 +538,7 @@ export async function runSessionList(options: SessionCliOptions = {}): Promise<s
       const adopted = Boolean(task);
       const isOrchestrator = isSessionOrchestratorActive(session) || assistantLinks.ownedOpenTaskSessions.has(session.id);
       const adoptable = !isMain && !session.archivedAt && !isInternalSession(session) && !adopted && !isOrchestrator;
+      const reopenable = !isMain && !session.archivedAt && !isInternalSession(session) && !isOrchestrator && task?.state === 'closed';
       const title = resolveSessionTitle({
         customTitle: session.customTitle,
         agentTitle: session.agentTitle,
@@ -551,7 +552,8 @@ export async function runSessionList(options: SessionCliOptions = {}): Promise<s
         adopted,
         taskId: task?.id ?? null,
         taskState: task?.state ?? null,
-        adoptable
+        adoptable,
+        reopenable
       };
     });
     const filtered = enriched.filter(item => {
