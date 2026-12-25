@@ -1,18 +1,27 @@
 import { describe, expect, it } from 'vitest';
 import {
+  ASK_USER_QUESTION_MODE_ENV_KEY,
+  ASK_USER_QUESTION_STRICT_ENV_KEY,
   ASK_USER_QUESTION_XML_TAG,
   buildAskUserQuestionPromptGuidance,
+  DEFAULT_ASK_USER_QUESTION_PROMPT_MODE,
   extractAskUserQuestionAnswerSearchText,
   extractTrailingAskUserQuestion,
   formatAskUserQuestionAnswerForAgent,
+  isAskUserQuestionPromptMode,
   isAskUserQuestionSkipped,
   maskProtectedMarkdown,
   parseAskUserQuestionAnswer,
+  parseAskUserQuestionPromptMode,
+  parseAskUserQuestionStrictEnvFlag,
   resolveAskUserQuestionEnabled,
+  resolveAskUserQuestionPromptMode,
+  resolveAskUserQuestionPromptModeFromEnv,
   serializeAskUserQuestionAnswer,
   splitStreamingAskUserQuestion,
   summarizeAskUserQuestionAnswer
 } from './ask-user-question.js';
+import { summarizeFirstPromptTitle } from './session-title.js';
 
 describe('ask-user-question XML protocol', () => {
   it('extracts a trailing single-question single-select XML block with recommended option and descriptions', () => {
@@ -503,5 +512,177 @@ describe('ask-user-question XML protocol', () => {
     expect(extractTrailingAskUserQuestion(missingPromptWithCtrl)).toBeNull();
     const noOptionsNoOtherWithCtrl = `<agentdock-ask-user-question id="bad"><question id="q1" allow-other="false"><prompt>只有问题没选项</prompt></question></agentdock-ask-user-question><ctrl46>`;
     expect(extractTrailingAskUserQuestion(noOptionsNoOtherWithCtrl)).toBeNull();
+  });
+
+  it('enhances default guidance while preserving restraint, supports opt-in strict mode, and keeps blocks blank-line-free for title stripping', () => {
+    const defaultGuidance = buildAskUserQuestionPromptGuidance();
+    expect(defaultGuidance).toBe(buildAskUserQuestionPromptGuidance({ mode: 'default' }));
+    expect(defaultGuidance).toContain('[AgentDock 用户询问卡片协议]');
+    expect(defaultGuidance).toContain('仅在真正需要用户拍板、多选一、或确认关键偏好/参数才能继续时');
+    expect(defaultGuidance).toContain('不在正文中用纯文本重复罗列同一批问题');
+    expect(defaultGuidance).toContain('纯闲聊、确定性单句问答、纯只读结论、纯通知或无需用户回复即可继续执行时绝不使用');
+    expect(defaultGuidance).toContain('建议每题不超过 8 个 <option>');
+    expect(defaultGuidance).toContain('输出该块后必须立即结束当前回合，不要再调用工具或追加正文');
+    expect(defaultGuidance).toContain('不要用 HTML 的 </p> 代替 </prompt>');
+    expect(defaultGuidance).not.toContain('【强制规则】');
+    expect(defaultGuidance).not.toContain('\n\n');
+
+    const strictGuidance = buildAskUserQuestionPromptGuidance({ mode: 'strict' });
+    expect(strictGuidance).toContain('[AgentDock 用户询问卡片协议]');
+    expect(strictGuidance).toContain('【强制规则】只要本轮需要向用户提问、澄清需求或确认决策，必须在本轮回答的**最末尾**输出一个 `<agentdock-ask-user-question>` XML 块');
+    expect(strictGuidance).toContain('需求澄清与信息收集（含用户主动要求「问我几个问题 / 帮我梳理」）');
+    expect(strictGuidance).toContain('事项分流与推进范围/深度选择');
+    expect(strictGuidance).toContain('方案多选一/技术拍板/关键参数与偏好确认');
+    expect(strictGuidance).toContain('推荐每题配 2~5 个快捷选项并开启 allow-other="true" 兼顾自由输入');
+    expect(strictGuidance).toContain('正文仅用 1~2 句简短交代已锁定的背景或阶段性结论');
+    expect(strictGuidance).toContain('不在正文中用纯文本重复罗列同一批问题');
+    expect(strictGuidance).toContain('仅在纯闲聊、确定性单句问答、纯只读结论、纯通知或无需用户回复即可继续执行时不出卡');
+    expect(strictGuidance).toContain('建议每题不超过 8 个 <option>');
+    expect(strictGuidance).toContain('输出该块后必须立即结束当前回合，不要再调用工具或追加正文');
+    expect(strictGuidance).not.toContain('\n\n');
+
+    // 显式 mode 优先于 env 开关；无参调用保持纯函数默认模式不受 process.env 干扰
+    expect(buildAskUserQuestionPromptGuidance({
+      mode: 'default',
+      env: { [ASK_USER_QUESTION_STRICT_ENV_KEY]: 'true' }
+    })).toBe(defaultGuidance);
+    expect(buildAskUserQuestionPromptGuidance({
+      env: { [ASK_USER_QUESTION_STRICT_ENV_KEY]: 'true' }
+    })).toBe(strictGuidance);
+    expect(buildAskUserQuestionPromptGuidance({
+      env: { [ASK_USER_QUESTION_MODE_ENV_KEY]: 'strict' }
+    })).toBe(strictGuidance);
+
+    // 确认 default / strict 两版协议头均能被 session-title 干净剥离，不污染会话标题
+    expect(summarizeFirstPromptTitle(`${defaultGuidance}\n\n帮我排查新加坡节点延迟`)).toBe('帮我排查新加坡节点延迟');
+    expect(summarizeFirstPromptTitle(`${strictGuidance}\n\n帮我梳理这次重构方案`)).toBe('帮我梳理这次重构方案');
+  });
+
+  it('resolves AskUserQuestion prompt mode environment switches consistently with explicit precedence and safe defaults', () => {
+    expect(DEFAULT_ASK_USER_QUESTION_PROMPT_MODE).toBe('default');
+    expect(isAskUserQuestionPromptMode('default')).toBe(true);
+    expect(isAskUserQuestionPromptMode('strict')).toBe(true);
+    expect(isAskUserQuestionPromptMode('aggressive')).toBe(false);
+
+    expect(parseAskUserQuestionPromptMode('strict')).toBe('strict');
+    expect(parseAskUserQuestionPromptMode('  DEFAULT  ')).toBe('default');
+    expect(parseAskUserQuestionPromptMode('unknown')).toBeUndefined();
+    expect(parseAskUserQuestionPromptMode('')).toBeUndefined();
+
+    for (const truthy of ['true', 'TRUE', '1', 'yes', 'on', '  True ']) {
+      expect(parseAskUserQuestionStrictEnvFlag(truthy)).toBe(true);
+    }
+    for (const falsy of ['false', 'FALSE', '0', 'no', 'off', ' Off ']) {
+      expect(parseAskUserQuestionStrictEnvFlag(falsy)).toBe(false);
+    }
+    expect(parseAskUserQuestionStrictEnvFlag('')).toBeUndefined();
+    expect(parseAskUserQuestionStrictEnvFlag('maybe')).toBeUndefined();
+
+    // 默认关闭强引导
+    expect(resolveAskUserQuestionPromptModeFromEnv({})).toEqual({
+      mode: 'default',
+      source: 'default'
+    });
+    expect(resolveAskUserQuestionPromptMode({})).toBe('default');
+
+    // 主环境变量 AGENTDOCK_ASK_USER_QUESTION_MODE
+    expect(resolveAskUserQuestionPromptModeFromEnv({
+      [ASK_USER_QUESTION_MODE_ENV_KEY]: 'strict'
+    })).toEqual({
+      mode: 'strict',
+      source: 'env',
+      envKey: ASK_USER_QUESTION_MODE_ENV_KEY
+    });
+    expect(resolveAskUserQuestionPromptModeFromEnv({
+      [ASK_USER_QUESTION_MODE_ENV_KEY]: '  DEFAULT '
+    })).toEqual({
+      mode: 'default',
+      source: 'env',
+      envKey: ASK_USER_QUESTION_MODE_ENV_KEY
+    });
+
+    // 布尔开关别名 AGENTDOCK_ASK_USER_QUESTION_STRICT
+    expect(resolveAskUserQuestionPromptModeFromEnv({
+      [ASK_USER_QUESTION_STRICT_ENV_KEY]: 'true'
+    })).toEqual({
+      mode: 'strict',
+      source: 'env',
+      envKey: ASK_USER_QUESTION_STRICT_ENV_KEY
+    });
+    expect(resolveAskUserQuestionPromptModeFromEnv({
+      [ASK_USER_QUESTION_STRICT_ENV_KEY]: '1'
+    })).toEqual({
+      mode: 'strict',
+      source: 'env',
+      envKey: ASK_USER_QUESTION_STRICT_ENV_KEY
+    });
+    expect(resolveAskUserQuestionPromptModeFromEnv({
+      [ASK_USER_QUESTION_STRICT_ENV_KEY]: 'false'
+    })).toEqual({
+      mode: 'default',
+      source: 'env',
+      envKey: ASK_USER_QUESTION_STRICT_ENV_KEY
+    });
+
+    // 优先级：显式合法 MODE 覆盖 STRICT；MODE 为空或非法时回落到 STRICT；全部非法时安全回落 default
+    expect(resolveAskUserQuestionPromptModeFromEnv({
+      [ASK_USER_QUESTION_MODE_ENV_KEY]: 'default',
+      [ASK_USER_QUESTION_STRICT_ENV_KEY]: 'true'
+    })).toEqual({
+      mode: 'default',
+      source: 'env',
+      envKey: ASK_USER_QUESTION_MODE_ENV_KEY
+    });
+    expect(resolveAskUserQuestionPromptModeFromEnv({
+      [ASK_USER_QUESTION_MODE_ENV_KEY]: 'strict',
+      [ASK_USER_QUESTION_STRICT_ENV_KEY]: 'false'
+    })).toEqual({
+      mode: 'strict',
+      source: 'env',
+      envKey: ASK_USER_QUESTION_MODE_ENV_KEY
+    });
+    expect(resolveAskUserQuestionPromptModeFromEnv({
+      [ASK_USER_QUESTION_MODE_ENV_KEY]: '   ',
+      [ASK_USER_QUESTION_STRICT_ENV_KEY]: 'yes'
+    })).toEqual({
+      mode: 'strict',
+      source: 'env',
+      envKey: ASK_USER_QUESTION_STRICT_ENV_KEY
+    });
+    expect(resolveAskUserQuestionPromptModeFromEnv({
+      [ASK_USER_QUESTION_MODE_ENV_KEY]: 'invalid',
+      [ASK_USER_QUESTION_STRICT_ENV_KEY]: 'invalid'
+    })).toEqual({
+      mode: 'default',
+      source: 'default'
+    });
+
+    // 无参读取当前进程 process.env，传入显式 {} 不受进程 env 污染
+    const prevMode = process.env[ASK_USER_QUESTION_MODE_ENV_KEY];
+    const prevStrict = process.env[ASK_USER_QUESTION_STRICT_ENV_KEY];
+    try {
+      delete process.env[ASK_USER_QUESTION_MODE_ENV_KEY];
+      process.env[ASK_USER_QUESTION_STRICT_ENV_KEY] = 'true';
+      expect(resolveAskUserQuestionPromptMode()).toBe('strict');
+      expect(resolveAskUserQuestionPromptMode({})).toBe('default');
+      // buildAskUserQuestionPromptGuidance() 无参仍保持纯函数返回 default
+      expect(buildAskUserQuestionPromptGuidance()).not.toContain('【强制规则】');
+    } finally {
+      if (prevMode === undefined) delete process.env[ASK_USER_QUESTION_MODE_ENV_KEY];
+      else process.env[ASK_USER_QUESTION_MODE_ENV_KEY] = prevMode;
+      if (prevStrict === undefined) delete process.env[ASK_USER_QUESTION_STRICT_ENV_KEY];
+      else process.env[ASK_USER_QUESTION_STRICT_ENV_KEY] = prevStrict;
+    }
+  });
+
+  it('keeps parser lenient when a question exceeds the 8-option soft guidance limit', () => {
+    const tenOptionsXml = Array.from({ length: 10 }, (_, idx) => (
+      `    <option value="opt_${idx + 1}">选项 ${idx + 1}</option>`
+    )).join('\n');
+    const reply = `请从以下候选中选一个：\n\n<agentdock-ask-user-question id="many_opts" title="多候选选择">\n  <question id="q1" multi="false" allow-other="true">\n    <prompt>选择目标区域</prompt>\n${tenOptionsXml}\n  </question>\n</agentdock-ask-user-question>`;
+    const extracted = extractTrailingAskUserQuestion(reply);
+    expect(extracted).not.toBeNull();
+    expect(extracted!.spec.questions[0]!.options).toHaveLength(10);
+    expect(extracted!.spec.questions[0]!.options[9]).toEqual({ value: 'opt_10', label: '选项 10' });
   });
 });

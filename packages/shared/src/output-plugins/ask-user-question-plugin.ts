@@ -58,7 +58,10 @@ export const askUserQuestionOutputPlugin: OutputPluginDefinition<
   },
   protocolExample: ASK_USER_QUESTION_PROTOCOL_EXAMPLE,
   interactionOrigin: ASK_USER_QUESTION_ANSWER_ORIGIN,
-  promptInstruction: buildAskUserQuestionPromptGuidance,
+  promptInstruction: context => buildAskUserQuestionPromptGuidance({
+    ...(context?.askUserQuestionPromptMode ? { mode: context.askUserQuestionPromptMode } : {}),
+    ...(context?.env ? { env: context.env } : {})
+  }),
   disabledNotice: buildAskUserQuestionDisabledNotice,
   parseOutput(text): OutputPluginParseResult<AskUserQuestionSpec> | null {
     const extracted = extractTrailingAskUserQuestion(text);

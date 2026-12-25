@@ -199,6 +199,7 @@ export async function startLocalServer(options: StartLocalServerOptions = {}): P
     channelMappings: repos.channelMappings,
     runtime,
     env,
+    askUserQuestionPromptMode: config.askUserQuestionPromptMode,
     resolveTurnChannel: (session, origin, context) => {
       if (session.source === 'lark' || origin === 'lark' || origin === 'emoji') return 'lark';
       if (context?.taskId && larkTurnTracker.isLarkOwnedTask(context.taskId)) return 'lark';

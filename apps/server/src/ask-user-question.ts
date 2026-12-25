@@ -19,6 +19,7 @@ import {
   type AskUserQuestionAnswerItem,
   type AskUserQuestionAnswerPayload,
   type AskUserQuestionConfig,
+  type AskUserQuestionPromptMode,
   type AskUserQuestionSource,
   type ChannelMappingRepository,
   type ConfigRepository,
@@ -61,6 +62,8 @@ export interface AskUserQuestionServiceOptions {
   runtime?: AskUserQuestionRuntimePort;
   /** 共享的底层统一插件服务实例；未传时自动创建独立实例（便于单测与兼容构造）。 */
   outputPlugins?: OutputPluginService;
+  env?: NodeJS.ProcessEnv;
+  askUserQuestionPromptMode?: AskUserQuestionPromptMode;
 }
 
 export interface SubmitAskUserQuestionAnswerInput {
@@ -151,6 +154,8 @@ export class AskUserQuestionService {
       channelMappings: options.channelMappings,
       runtime: options.runtime,
       registry: new OutputPluginRegistry([askUserQuestionOutputPlugin]),
+      env: options.env,
+      askUserQuestionPromptMode: options.askUserQuestionPromptMode,
       disableLocalPlugins: true
     });
   }
