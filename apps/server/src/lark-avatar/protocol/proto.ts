@@ -1,7 +1,9 @@
 import { readFileSync } from 'node:fs';
 import { gunzipSync, inflateSync } from 'node:zlib';
+import type { List, ListItem, PhrasingContent, RootContent, Table } from 'mdast';
 import protobuf from 'protobufjs';
 import { generateRequestCid, generateRequestId } from './ids.js';
+import { markdownTableRows, parseMarkdown, phrasingToPlainText } from './markdown.js';
 
 const schema = readFileSync(new URL('./lark.proto', import.meta.url), 'utf8');
 const root = protobuf.parse(schema, { keepCase: true }).root;
@@ -347,6 +349,19 @@ export const decodePutReactionResponse = (payload: Buffer): { count?: number } =
 export const encodePutReactionResponse = (count: number): Buffer =>
   encodeObject('reactions.PutReactionResponse', { count });
 
+/** x-command 26：撤回消息上的表情回应。 */
+export const encodeDeleteReactionRequest = (messageId: string, reactionType: string): Buffer =>
+  encodeObject('reactions.DeleteReactionRequest', { messageId, reactionType });
+
+export const decodeDeleteReactionRequest = (payload: Buffer): { messageId?: string; reactionType?: string } =>
+  decodeObject('reactions.DeleteReactionRequest', payload);
+
+export const decodeDeleteReactionResponse = (payload: Buffer): { count?: number } =>
+  decodeObject('reactions.DeleteReactionResponse', payload);
+
+export const encodeDeleteReactionResponse = (count: number): Buffer =>
+  encodeObject('reactions.DeleteReactionResponse', { count });
+
 export interface LarkMention {
   /**
    * 飞书数字 user_id（不是 open_id）。内部链路只传十进制 string；
@@ -449,6 +464,521 @@ const applyReplyTarget = (
   if (!input.quote && !input.threadChat) request.isReplyInThread = true;
 };
 
+interface InlineStyleFlags {
+  bold?: boolean;
+  italic?: boolean;
+  strike?: boolean;
+}
+
+interface RichTextElementRecord {
+  tag: number;
+  property: Buffer;
+  style?: Record<string, string>;
+  childIds?: string[];
+}
+
+export interface BuiltRichText {
+  richText: Record<string, unknown>;
+  atUserIds: string[];
+}
+
+const HEADING_TAGS: Record<number, number> = {
+  1: 23,
+  2: 24,
+  3: 25,
+  4: 44,
+  5: 45,
+  6: 46
+};
+
+const isSafeHref = (url: string): boolean => /^(?:https?:|mailto:)/i.test(url.trim());
+
+const isBackslashEscapedAt = (source: string, offset: number): boolean => {
+  let slashes = 0;
+  for (let i = offset - 1; i >= 0 && source[i] === '\\'; i -= 1) {
+    slashes += 1;
+  }
+  return slashes % 2 === 1;
+};
+
+const countOccurrences = (haystack: string, needle: string): number => {
+  if (!needle) return 0;
+  let count = 0;
+  let idx = 0;
+  while (true) {
+    const found = haystack.indexOf(needle, idx);
+    if (found < 0) break;
+    count += 1;
+    idx = found + 1;
+  }
+  return count;
+};
+
+const formatFencedCode = (value: string, lang?: string | null): string => {
+  const normalized = value.replace(/\r\n/g, '\n').replace(/\n+$/, '');
+  const backtickRuns = [...normalized.matchAll(/`+/g)].map(match => match[0].length);
+  const fence = '`'.repeat(Math.max(3, ...backtickRuns.map(len => len + 1)));
+  const cleanLang = (lang ?? '').trim();
+  return normalized ? `${fence}${cleanLang}\n${normalized}\n${fence}` : `${fence}${cleanLang}\n${fence}`;
+};
+
+/**
+ * 构造飞书 Web POST（type=2）富文本：
+ * - 以 TAG.DOCS (22) 为根节点、version = 1、顺序数字元素 ID；
+ * - 所有容器与叶子节点均显式填充 property（空容器为 Buffer.alloc(0)），满足网关 proto2 字段存在校验；
+ * - 粗体/斜体/删除线同时写入 element.style 与 elements.styles/styleRefs；
+ * - 代码块使用 TAG.MARKDOWN (49) 围栏节点承载，避免旧 CODE_BLOCK 渲染空框；
+ * - 表格通过 markdownTableRows() 按行展开保留列名与单元格富文本；
+ * - @ 提及按原 Markdown 源偏移精确定位，遇到转义/实体解码偏移漂移时仅接受唯一匹配防误通知。
+ */
+export class RichTextBuilder {
+  private seq = 0;
+  private readonly dictionary: Record<string, RichTextElementRecord> = {};
+  private readonly styles: Array<{ name: string; value: string }> = [];
+  private readonly styleIndex = new Map<string, number>();
+  private readonly styleRefs = new Map<string, number[]>();
+  private readonly atIds: string[] = [];
+  private readonly anchorIds: string[] = [];
+  private readonly markdownIds: string[] = [];
+  private readonly emittedAtUserIds: string[] = [];
+  private readonly emittedAtUserIdSet = new Set<string>();
+  private readonly innerParts: string[] = [];
+  private readonly consumedMentions = new Set<number>();
+
+  constructor(
+    private readonly sourceText: string,
+    private readonly locatedMentions: LocatedMention[] = []
+  ) {}
+
+  private nextId(): string {
+    this.seq += 1;
+    return String(this.seq);
+  }
+
+  private styleEntries(flags?: InlineStyleFlags): Array<[string, string]> {
+    if (!flags) return [];
+    const entries: Array<[string, string]> = [];
+    if (flags.bold) entries.push(['fontWeight', 'bold']);
+    if (flags.italic) entries.push(['fontStyle', 'italic']);
+    if (flags.strike) entries.push(['-lark-textDecoration', 'lineThrough']);
+    return entries;
+  }
+
+  private registerStyle(name: string, value: string): void {
+    const key = `${name}\u0000${value}`;
+    let idx = this.styleIndex.get(key);
+    if (idx === undefined) {
+      idx = this.styles.length;
+      this.styleIndex.set(key, idx);
+      this.styles.push({ name, value });
+    }
+    let refs = this.styleRefs.get(name);
+    if (!refs) {
+      refs = [];
+      this.styleRefs.set(name, refs);
+    }
+    if (!refs.includes(idx)) refs.push(idx);
+  }
+
+  private addNode(
+    tag: number,
+    options: { property?: Buffer; childIds?: string[]; styles?: InlineStyleFlags } = {}
+  ): string {
+    const id = this.nextId();
+    const record: RichTextElementRecord = {
+      tag,
+      property: options.property ?? Buffer.alloc(0)
+    };
+    if (options.childIds?.length) record.childIds = options.childIds;
+    const entries = this.styleEntries(options.styles);
+    if (entries.length) {
+      const styleMap: Record<string, string> = {};
+      for (const [name, value] of entries) {
+        styleMap[name] = value;
+        this.registerStyle(name, value);
+      }
+      record.style = styleMap;
+    }
+    this.dictionary[id] = record;
+    return id;
+  }
+
+  private endBlockLine(): void {
+    if (this.innerParts.length && !this.innerParts[this.innerParts.length - 1]!.endsWith('\n')) {
+      this.innerParts.push('\n');
+    }
+  }
+
+  private addText(content: string, styles?: InlineStyleFlags): string {
+    this.innerParts.push(content);
+    return this.addNode(TAG.TEXT, {
+      property: encodeObject('entities.RichTextElement.TextProperty', { content }),
+      styles
+    });
+  }
+
+  private addAt(userId: string, content: string): string {
+    this.innerParts.push(`@${content}`);
+    const id = this.addNode(TAG.AT, {
+      property: encodeObject('entities.RichTextElement.AtProperty', { userId, content })
+    });
+    this.atIds.push(id);
+    if (!this.emittedAtUserIdSet.has(userId)) {
+      this.emittedAtUserIdSet.add(userId);
+      this.emittedAtUserIds.push(userId);
+    }
+    return id;
+  }
+
+  private addAnchor(label: string, href: string, styles?: InlineStyleFlags): string {
+    const display = label || href;
+    this.innerParts.push(display);
+    const isCustom = Boolean(label && label !== href);
+    const id = this.addNode(TAG.A, {
+      property: encodeObject('entities.RichTextElement.AnchorProperty', {
+        href,
+        content: display,
+        textContent: display,
+        ...(isCustom ? { isCustom: true, scene: 3 } : {})
+      }),
+      styles
+    });
+    this.anchorIds.push(id);
+    return id;
+  }
+
+  private addInlineCode(value: string, styles?: InlineStyleFlags): string {
+    const childId = this.addText(value, styles);
+    return this.addNode(TAG.CODE, { childIds: [childId] });
+  }
+
+  private addCodeBlock(value: string, lang?: string | null): string {
+    const fenced = formatFencedCode(value, lang);
+    this.innerParts.push(value.replace(/\r\n/g, '\n').replace(/\n+$/, ''));
+    this.endBlockLine();
+    const id = this.addNode(TAG.MARKDOWN, {
+      property: encodeObject('entities.RichTextElement.MarkdownProperty', { content: fenced })
+    });
+    this.markdownIds.push(id);
+    return id;
+  }
+
+  private renderTextNode(
+    value: string,
+    styles?: InlineStyleFlags,
+    sourceRange?: { start: number; end: number }
+  ): string[] {
+    if (!value) return [];
+    if (!this.locatedMentions.length || !sourceRange) {
+      return [this.addText(value, styles)];
+    }
+
+    const { start: nodeStart, end: nodeEnd } = sourceRange;
+    const candidates: Array<{ index: number; mention: LocatedMention }> = [];
+    for (let i = 0; i < this.locatedMentions.length; i += 1) {
+      if (this.consumedMentions.has(i)) continue;
+      const mention = this.locatedMentions[i]!;
+      if (mention.offset >= nodeStart && mention.offset + mention.token.length <= nodeEnd) {
+        candidates.push({ index: i, mention });
+      }
+    }
+    if (!candidates.length) {
+      return [this.addText(value, styles)];
+    }
+
+    const rawSlice = this.sourceText.slice(nodeStart, nodeEnd);
+    const exactMapping = rawSlice === value;
+    const ids: string[] = [];
+    let cursor = 0;
+
+    for (const { index, mention } of candidates) {
+      if (isBackslashEscapedAt(this.sourceText, mention.offset)) continue;
+      let matchPos = -1;
+      if (exactMapping) {
+        const rel = mention.offset - nodeStart;
+        if (rel >= cursor && value.slice(rel, rel + mention.token.length) === mention.token) {
+          matchPos = rel;
+        }
+      } else if (countOccurrences(value, mention.token) === 1) {
+        const found = value.indexOf(mention.token, cursor);
+        if (found >= cursor) matchPos = found;
+      }
+      if (matchPos < 0) continue;
+
+      if (matchPos > cursor) {
+        ids.push(this.addText(value.slice(cursor, matchPos), styles));
+      }
+      ids.push(this.addAt(mention.userId, mention.content));
+      this.consumedMentions.add(index);
+      cursor = matchPos + mention.token.length;
+    }
+
+    if (cursor < value.length) {
+      ids.push(this.addText(value.slice(cursor), styles));
+    }
+    return ids.length ? ids : [this.addText(value, styles)];
+  }
+
+  private renderPhrasing(nodes: PhrasingContent[], styles?: InlineStyleFlags): string[] {
+    const ids: string[] = [];
+    for (const node of nodes) {
+      switch (node.type) {
+        case 'text': {
+          const start = node.position?.start.offset;
+          const end = node.position?.end.offset;
+          const range = typeof start === 'number' && typeof end === 'number' ? { start, end } : undefined;
+          ids.push(...this.renderTextNode(node.value, styles, range));
+          break;
+        }
+        case 'strong':
+          ids.push(...this.renderPhrasing(node.children, { ...styles, bold: true }));
+          break;
+        case 'emphasis':
+          ids.push(...this.renderPhrasing(node.children, { ...styles, italic: true }));
+          break;
+        case 'delete':
+          ids.push(...this.renderPhrasing(node.children, { ...styles, strike: true }));
+          break;
+        case 'inlineCode':
+          ids.push(this.addInlineCode(node.value, styles));
+          break;
+        case 'link': {
+          const label = phrasingToPlainText(node.children).trim();
+          const url = node.url?.trim() ?? '';
+          if (url && isSafeHref(url)) {
+            ids.push(this.addAnchor(label || url, url, styles));
+          } else if (node.children.length) {
+            ids.push(...this.renderPhrasing(node.children, styles));
+          } else if (url) {
+            ids.push(this.addText(url, styles));
+          }
+          break;
+        }
+        case 'image': {
+          const alt = node.alt?.trim() ?? '';
+          const url = node.url?.trim() ?? '';
+          if (url && isSafeHref(url)) {
+            ids.push(this.addAnchor(alt || url, url, styles));
+          } else if (alt) {
+            ids.push(this.addText(alt, styles));
+          }
+          break;
+        }
+        case 'break':
+          ids.push(this.addText('\n', styles));
+          break;
+        case 'html':
+          if (node.value) ids.push(this.addText(node.value, styles));
+          break;
+        default: {
+          const fallback = phrasingToPlainText([node]);
+          if (fallback) ids.push(this.addText(fallback, styles));
+          break;
+        }
+      }
+    }
+    return ids;
+  }
+
+  private renderListItem(item: ListItem): string {
+    const childIds: string[] = [];
+    const checkboxPrefix = item.checked === true ? '[x] ' : item.checked === false ? '[ ] ' : '';
+    let prefixed = false;
+
+    for (let i = 0; i < item.children.length; i += 1) {
+      const child = item.children[i]!;
+      if (i === 0 && child.type === 'paragraph') {
+        if (checkboxPrefix) {
+          childIds.push(this.addText(checkboxPrefix));
+          prefixed = true;
+        }
+        childIds.push(...this.renderPhrasing(child.children));
+        this.endBlockLine();
+      } else {
+        if (checkboxPrefix && !prefixed) {
+          childIds.push(this.addText(checkboxPrefix));
+          prefixed = true;
+        }
+        childIds.push(...this.renderBlock(child));
+      }
+    }
+    if (!childIds.length) {
+      childIds.push(this.addText(checkboxPrefix));
+      this.endBlockLine();
+    }
+    return this.addNode(TAG.LI, { childIds });
+  }
+
+  private renderList(node: List): string[] {
+    const itemIds = node.children.map(item => this.renderListItem(item));
+    if (!itemIds.length) return [];
+    if (node.ordered) {
+      const start = typeof node.start === 'number' && Number.isFinite(node.start) && node.start >= 0
+        ? Math.floor(node.start)
+        : 1;
+      return [this.addNode(TAG.OL, {
+        property: encodeObject('entities.RichTextElement.OLProperty', { type: 0, start }),
+        childIds: itemIds
+      })];
+    }
+    return [this.addNode(TAG.UL, {
+      property: encodeObject('entities.RichTextElement.ULProperty', { type: 0 }),
+      childIds: itemIds
+    })];
+  }
+
+  private renderTable(table: Table): string[] {
+    const rows = markdownTableRows(table);
+    const blockIds: string[] = [];
+    for (const row of rows) {
+      const lineIds: string[] = [];
+      row.cells.forEach((cell, idx) => {
+        if (idx > 0) lineIds.push(this.addText(' | '));
+        if (cell.header) lineIds.push(this.addText(`${cell.header}: `, { bold: true }));
+        const rendered = this.renderPhrasing(cell.children);
+        if (rendered.length) lineIds.push(...rendered);
+        else lineIds.push(this.addText(cell.text));
+      });
+      if (lineIds.length) {
+        this.endBlockLine();
+        blockIds.push(this.addNode(TAG.P, { childIds: lineIds }));
+      }
+    }
+    return blockIds;
+  }
+
+  private renderBlock(node: RootContent): string[] {
+    switch (node.type) {
+      case 'paragraph': {
+        const inlineIds = this.renderPhrasing(node.children);
+        const childIds = inlineIds.length ? inlineIds : [this.addText('')];
+        this.endBlockLine();
+        return [this.addNode(TAG.P, { childIds })];
+      }
+      case 'heading': {
+        const tag = HEADING_TAGS[node.depth] ?? TAG.H3;
+        const inlineIds = this.renderPhrasing(node.children);
+        const childIds = inlineIds.length ? inlineIds : [this.addText('')];
+        this.endBlockLine();
+        return [this.addNode(tag, { childIds })];
+      }
+      case 'code':
+        return [this.addCodeBlock(node.value, node.lang)];
+      case 'blockquote': {
+        const children = node.children.flatMap(child => this.renderBlock(child));
+        if (!children.length) return [];
+        return [this.addNode(TAG.QUOTE, { childIds: children })];
+      }
+      case 'list':
+        return this.renderList(node);
+      case 'thematicBreak':
+        this.innerParts.push('---');
+        this.endBlockLine();
+        return [this.addNode(TAG.HR)];
+      case 'table':
+        return this.renderTable(node);
+      case 'html': {
+        const value = node.value.trim();
+        if (!value) return [];
+        const textId = this.addText(value);
+        this.endBlockLine();
+        return [this.addNode(TAG.P, { childIds: [textId] })];
+      }
+      default:
+        return [];
+    }
+  }
+
+  private renderPlainBody(text: string): string[] {
+    const segments = buildMessageSegments(text, this.locatedMentions.map(m => ({
+      userId: m.userId,
+      content: m.content,
+      offset: m.offset
+    })));
+    const lines: Array<RichTextSegment[]> = [[]];
+    for (const segment of segments) {
+      if (segment.kind === 'at') {
+        lines[lines.length - 1]!.push(segment);
+        continue;
+      }
+      const splitLines = segment.content.split(/\r?\n/);
+      splitLines.forEach((line, idx) => {
+        if (idx > 0) lines.push([]);
+        if (line) lines[lines.length - 1]!.push({ kind: 'text', content: line });
+      });
+    }
+    return lines.map(lineSegments => {
+      const childIds = lineSegments.length
+        ? lineSegments.map(seg => (seg.kind === 'at' ? this.addAt(seg.userId, seg.content) : this.addText(seg.content)))
+        : [this.addText('')];
+      this.endBlockLine();
+      return this.addNode(TAG.P, { childIds });
+    });
+  }
+
+  private renderQuoteFooter(footer: string): string {
+    const lines = footer.trim().split(/\r?\n/);
+    const paragraphIds = lines.map(line => {
+      const textId = this.addText(line);
+      this.endBlockLine();
+      return this.addNode(TAG.P, { childIds: [textId] });
+    });
+    return this.addNode(TAG.QUOTE, { childIds: paragraphIds });
+  }
+
+  build(options: { markdown?: boolean; quoteFooter?: string }): BuiltRichText {
+    const blockIds: string[] = [];
+    if (options.markdown) {
+      const tree = parseMarkdown(this.sourceText);
+      for (const child of tree.children) {
+        blockIds.push(...this.renderBlock(child));
+      }
+    } else if (this.sourceText.length > 0) {
+      blockIds.push(...this.renderPlainBody(this.sourceText));
+    }
+
+    const footer = options.quoteFooter?.trim();
+    if (footer) {
+      blockIds.push(this.renderQuoteFooter(footer));
+    }
+
+    if (!blockIds.length) {
+      const textId = this.addText(this.sourceText);
+      blockIds.push(this.addNode(TAG.P, { childIds: [textId] }));
+    }
+
+    const docsId = this.addNode(TAG.DOCS, { childIds: blockIds });
+    const innerText = this.innerParts.join('').trim() || this.sourceText || footer || '';
+
+    const elements: Record<string, unknown> = {
+      dictionary: this.dictionary
+    };
+    if (this.styles.length) {
+      elements.styles = this.styles;
+      const refs: Record<string, { styleIds: number[] }> = {};
+      for (const [name, styleIds] of this.styleRefs) {
+        refs[name] = { styleIds };
+      }
+      elements.styleRefs = refs;
+    }
+
+    const richText: Record<string, unknown> = {
+      elementIds: [docsId],
+      innerText,
+      elements,
+      version: 1
+    };
+    if (this.atIds.length) richText.atIds = this.atIds;
+    if (this.anchorIds.length) richText.anchorIds = this.anchorIds;
+    if (this.markdownIds.length) richText.markdownIds = this.markdownIds;
+
+    return {
+      richText,
+      atUserIds: this.emittedAtUserIds
+    };
+  }
+}
+
 export const encodePutMessageRequest = (input: {
   chatId: string;
   text: string;
@@ -457,7 +987,31 @@ export const encodePutMessageRequest = (input: {
   parentId?: string;
   quote?: boolean;
   threadChat?: boolean;
+  markdown?: boolean;
+  quoteFooter?: string;
 }): Buffer => {
+  const quoteFooter = input.quoteFooter?.trim() || undefined;
+  if (input.markdown || quoteFooter) {
+    const located = input.mentions?.length ? locateMentions(input.text, input.mentions) : [];
+    const built = new RichTextBuilder(input.text, located).build({
+      markdown: input.markdown,
+      quoteFooter
+    });
+    const request: Record<string, unknown> = {
+      type: 2,
+      chatId: input.chatId,
+      cid: generateRequestCid(),
+      isNotified: true,
+      version: 1,
+      content: {
+        richText: built.richText
+      }
+    };
+    if (built.atUserIds.length) request.atUserIdList = built.atUserIds;
+    applyReplyTarget(request, input);
+    return encodeObject('messages.PutMessageRequest', request);
+  }
+
   const segments = buildMessageSegments(input.text, input.mentions ?? []);
   const elementIds: string[] = [];
   const dictionary: Record<string, { tag: number; property: Buffer }> = {};
@@ -809,18 +1363,40 @@ const TAG = {
   LINK: 17,
   MEDIA: 18,
   DOCS: 22,
+  H1: 23,
+  H2: 24,
+  H3: 25,
   UL: 26,
   OL: 27,
   LI: 28,
   QUOTE: 29,
   CODE: 30,
   CODE_BLOCK: 31,
-  CODE_BLOCK_V2: 37
+  HR: 32,
+  CODE_BLOCK_V2: 37,
+  H4: 44,
+  H5: 45,
+  H6: 46,
+  MARKDOWN: 49
 } as const;
 
 const BLOCK_TAGS = new Set<number>([
-  TAG.P, TAG.DOCS, TAG.UL, TAG.OL, TAG.LI, TAG.QUOTE, TAG.CODE, TAG.CODE_BLOCK, TAG.CODE_BLOCK_V2
+  TAG.P, TAG.DOCS, TAG.H1, TAG.H2, TAG.H3, TAG.H4, TAG.H5, TAG.H6,
+  TAG.UL, TAG.OL, TAG.LI, TAG.QUOTE, TAG.CODE_BLOCK, TAG.CODE_BLOCK_V2, TAG.HR, TAG.MARKDOWN
 ]);
+
+const orderedListStart = (property: Buffer): number => {
+  if (!property.length) return 1;
+  try {
+    const parsed = decodeObject<{ start?: number }>('entities.RichTextElement.OLProperty', property);
+    if (typeof parsed.start === 'number' && Number.isFinite(parsed.start) && parsed.start >= 0) {
+      return Math.floor(parsed.start);
+    }
+  } catch {
+    // 忽略损坏的 OLProperty，回退默认从 1 开始编号。
+  }
+  return 1;
+};
 
 const extractRichText = (rich: Record<string, unknown> | undefined): string => {
   if (!rich) return '';
@@ -847,6 +1423,10 @@ const extractRichText = (rich: Record<string, unknown> | undefined): string => {
         }
       } else if (tag === TAG.CODE || tag === TAG.CODE_BLOCK) {
         output += decodeObject<{ content?: string }>('entities.RichTextElement.CodeBlockProperty', property).content ?? '';
+      } else if (tag === TAG.MARKDOWN) {
+        output += decodeObject<{ content?: string }>('entities.RichTextElement.MarkdownProperty', property).content ?? '';
+      } else if (tag === TAG.HR) {
+        output += '---';
       } else if (tag === TAG.IMG) {
         output += '[图片]';
       } else if (tag === TAG.EMOTION) {
@@ -859,20 +1439,22 @@ const extractRichText = (rich: Record<string, unknown> | undefined): string => {
     }
   };
 
-  const walk = (key: string, ordered: boolean, index: number) => {
+  const walk = (key: string, ordered: boolean, listNumber: number) => {
     const element = dictionary[key];
     if (!element || seen.has(key)) return;
     seen.add(key);
     const tag = Number(element.tag ?? 0);
     const children = (element.childIds as string[] | undefined) ?? [];
-    if (tag === TAG.LI) output += ordered ? `${index + 1}. ` : '- ';
+    if (tag === TAG.LI) output += ordered ? `${listNumber}. ` : '- ';
     if (children.length) {
       if (BLOCK_TAGS.has(tag) && tag !== TAG.LI && output && !output.endsWith('\n')) output += '\n';
-      children.forEach((child, childIndex) => walk(child, tag === TAG.OL, childIndex));
+      const start = tag === TAG.OL ? orderedListStart(asBuffer(element.property)) : 1;
+      children.forEach((child, childIndex) => walk(child, tag === TAG.OL, start + childIndex));
       if (BLOCK_TAGS.has(tag) && !output.endsWith('\n')) output += '\n';
     } else {
+      if (BLOCK_TAGS.has(tag) && tag !== TAG.LI && output && !output.endsWith('\n')) output += '\n';
       leaf(tag, asBuffer(element.property));
-      if (tag === TAG.P && !output.endsWith('\n')) output += '\n';
+      if (BLOCK_TAGS.has(tag) && output && !output.endsWith('\n')) output += '\n';
     }
   };
 
@@ -881,7 +1463,7 @@ const extractRichText = (rich: Record<string, unknown> | undefined): string => {
   const remaining = Object.keys(dictionary)
     .filter(key => !listed.has(key))
     .sort((left, right) => Number(left) - Number(right));
-  for (const key of [...roots, ...remaining]) walk(key, false, 0);
+  for (const key of [...roots, ...remaining]) walk(key, false, 1);
   return output.trim();
 };
 

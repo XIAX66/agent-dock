@@ -72,6 +72,7 @@ const credentials: LarkAvatarCredentials = {
 const fakeClient = () => {
   let handlers: LarkProtocolClientHandlers | undefined;
   const reacted: Array<{ messageId: string; type: string }> = [];
+  const deletedReactions: Array<{ messageId: string; type: string }> = [];
   const sent: Array<{ chatId: string; text: string }> = [];
   /** 模拟「reaction 事件先于 HTTP 响应到达」：react() 挂起直到 release。 */
   let gate: Promise<void> | undefined;
@@ -95,6 +96,10 @@ const fakeClient = () => {
       if (reactError) throw reactError;
       return reactResult;
     },
+    async deleteReaction(messageId, type) {
+      deletedReactions.push({ messageId, type });
+      return { count: 0 };
+    },
     async lookup(chatIds, userIds) {
       return {
         chats: new Map(chatIds.map(id => [id, { id, name: '测试群', type: 2, chatMode: 1, userCount: 2, memberCount: 2, lastMessagePosition: 10 }])),
@@ -108,6 +113,7 @@ const fakeClient = () => {
   return {
     client,
     reacted,
+    deletedReactions,
     sent,
     holdReactions() {
       gate = new Promise<void>(resolve => { openGate = resolve; });
@@ -1356,5 +1362,42 @@ describe('Lark avatar multi-bot binding, direction & arbitration (#102/#103)', (
     await expect(service.saveConfig({ reactionTriggerEmojis: ['OK', '两个表情'] })).rejects.toThrow('触发 emoji');
     const eleven = Array.from({ length: 11 }, (_, idx) => `Custom_${idx}`);
     await expect(service.saveConfig({ reactionTriggerEmojis: eleven })).rejects.toThrow('最多配置 10 个');
+  });
+
+  it('keeps self-reaction echo suppression intact across deleteReaction after default OnIt ack (#188)', async () => {
+    const { service, client, mainDispatches } = harness({
+      withCredentials: true,
+      mainSessionId: 'ses_main',
+      config: {
+        emojiReactions: true,
+        ackReactionEmoji: 'OnIt',
+        reactionTriggerEnabled: true,
+        reactionTriggerEmoji: 'OnIt',
+        reactionTriggerEmojis: ['OnIt'],
+        reactionTriggerRoute: 'main'
+      }
+    });
+    service.start();
+
+    await client.emit({ messageId: 'om_echo_del', fromId: '42', chatId: 'oc_chat', content: '/ai 验证撤回表情与回声令牌' });
+    await vi.waitFor(() => expect(client.reacted).toEqual([{ messageId: 'om_echo_del', type: 'OnIt' }]));
+
+    // 在延迟的 reaction.created_v1 到达前主动撤回 OnIt
+    await expect(service.deleteReaction('om_echo_del', 'OnIt')).resolves.toEqual({ count: 0 });
+    expect(client.deletedReactions).toEqual([{ messageId: 'om_echo_del', type: 'OnIt' }]);
+
+    // 1) 先前 PutReaction 产生的延迟回声事件仍应被识别为 self_reaction 并拦截
+    await expect(service.handleReaction(
+      { messageId: 'om_echo_del', emojiType: 'OnIt', operatorId: 'ou_me', operatorType: 'user', actionTime: '1001' },
+      port({ getMessage: vi.fn(async () => ({ ...message, messageId: 'om_echo_del' })) })
+    )).resolves.toMatchObject({ ok: false, action: 'ignore', reason: 'self_reaction' });
+    expect(mainDispatches).toHaveLength(0);
+
+    // 2) deleteReaction 没有多登记额外回声令牌，因此后续真实用户再次贴 OnIt 可以正常触发
+    await expect(service.handleReaction(
+      { messageId: 'om_echo_del', emojiType: 'OnIt', operatorId: 'ou_me', operatorType: 'user', actionTime: '2002' },
+      port({ getMessage: vi.fn(async () => ({ ...message, messageId: 'om_echo_del' })) })
+    )).resolves.toMatchObject({ ok: true, action: 'trigger' });
+    expect(mainDispatches).toHaveLength(1);
   });
 });

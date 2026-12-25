@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  chatKind,
   extractInlineMentionTokens,
   LarkAvatarIdResolver,
   LarkAvatarResolutionError,
@@ -20,6 +21,7 @@ const chatInfo = (input: {
   id: string;
   name: string;
   type?: number;
+  chatMode?: number;
   lastMessagePosition?: number;
   memberCount?: number;
   openChatId?: string;
@@ -28,7 +30,7 @@ const chatInfo = (input: {
   ...(input.openChatId ? { openChatId: input.openChatId } : {}),
   name: input.name,
   type: input.type ?? 2,
-  chatMode: 1,
+  chatMode: input.chatMode ?? 1,
   userCount: input.memberCount ?? 0,
   memberCount: input.memberCount ?? 0,
   lastMessagePosition: input.lastMessagePosition ?? 0,
@@ -637,5 +639,33 @@ describe('deep reply-chain anchor resolution (#96)', () => {
       parentId: '700002',
       mentions: []
     });
+  });
+});
+
+describe('topic group classification with GROUP + chatMode 2/3 (#188)', () => {
+  it('classifies type=3 or chatMode=2/3 (THREAD/THREAD_V2) as topic in chatKind and LarkAvatarIdResolver', async () => {
+    expect(chatKind(1, 0)).toBe('p2p');
+    expect(chatKind(2, 0)).toBe('group');
+    expect(chatKind(2, 1)).toBe('group');
+    expect(chatKind(2, 2)).toBe('topic');
+    expect(chatKind(2, 3)).toBe('topic');
+    expect(chatKind(3, 0)).toBe('topic');
+    expect(chatKind(3, 1)).toBe('topic');
+    expect(chatKind(0, 0)).toBe('unknown');
+
+    const fake = fakeClient({
+      chats: [
+        chatInfo({ id: '900010', name: '普通群', type: 2, chatMode: 1 }),
+        chatInfo({ id: '900011', name: '话题群V1', type: 2, chatMode: 2 }),
+        chatInfo({ id: '900012', name: '话题群V2', type: 2, chatMode: 3 })
+      ],
+      chatAliases: { oc_thread_v2: '900012' }
+    });
+    const resolver = makeResolver(fake.client);
+
+    await expect(resolver.resolveChat('普通群')).resolves.toMatchObject({ chatId: '900010', type: 'group' });
+    await expect(resolver.resolveChat('话题群V1')).resolves.toMatchObject({ chatId: '900011', type: 'topic' });
+    await expect(resolver.resolveChat('话题群V2')).resolves.toMatchObject({ chatId: '900012', type: 'topic' });
+    await expect(resolver.resolveChat('oc_thread_v2')).resolves.toMatchObject({ chatId: '900012', type: 'topic' });
   });
 });

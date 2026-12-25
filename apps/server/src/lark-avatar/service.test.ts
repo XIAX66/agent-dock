@@ -143,6 +143,8 @@ const fakeClient = () => {
     rootId?: string;
     quote?: boolean;
     threadChat?: boolean;
+    markdown?: boolean;
+    quoteFooter?: string;
   }> = [];
   const reacted: Array<{ messageId: string; type: string }> = [];
   const historyMessages: LarkIncomingMessage[] = [];
@@ -1216,7 +1218,11 @@ describe('Lark avatar service', () => {
     });
 
     await vi.waitFor(() => expect(fake.sent).toHaveLength(1));
-    expect(fake.sent[0]?.text).toBe('第一段，第二段\n\n—— AI 替身');
+    expect(fake.sent[0]).toMatchObject({
+      text: '第一段，第二段',
+      markdown: true,
+      quoteFooter: '—— AI 替身'
+    });
   });
 
   it('never triggers from backfilled history', async () => {
@@ -1799,7 +1805,9 @@ describe('Lark avatar service', () => {
         chatId: 'oc_group',
         rootId: 'om_mode_final',
         quote: true,
-        text: '最终结论：配置项缺失，已补齐。\n\n—— 替身'
+        text: '最终结论：配置项缺失，已补齐。',
+        markdown: true,
+        quoteFooter: '—— 替身'
       });
     });
 
@@ -2667,8 +2675,7 @@ describe('Lark avatar service', () => {
       const decoded = decodePutMessage(fake.sent[0]!);
       expect(decoded.atUserIdList).toEqual(['100']);
       const dictionary = decoded.content?.richText?.elements?.dictionary ?? {};
-      const elements = (decoded.content?.richText?.elementIds ?? []).map(id => dictionary[id]!);
-      const atElements = elements.filter(element => element.tag === 5);
+      const atElements = Object.values(dictionary).filter(element => element.tag === 5);
       expect(atElements).toHaveLength(1);
       const atType = protoRoot.lookupType('lark.entities.RichTextElement.AtProperty');
       expect(atType.toObject(atType.decode(atElements[0]!.property!), { defaults: false })).toEqual({
@@ -3440,9 +3447,10 @@ describe('Lark avatar service', () => {
       expect(fake.sent[0]).toMatchObject({
         chatId: 'oc_group',
         rootId: 'om_ai_1',
-        quote: true
+        quote: true,
+        markdown: true,
+        quoteFooter: '—— 重活模式'
       });
-      expect(fake.sent[0]?.text).toContain('—— 重活模式');
 
       // 2) Trigger via @self -> claude/sonnet, no codex effort leak, 2 ctx msgs, isolated avatar session (sessionScope='message'), thread reply, empty signature
       const atMsg1 = message({
@@ -3574,7 +3582,7 @@ describe('Lark avatar service', () => {
       await vi.waitFor(() => expect(fake.sent).toHaveLength(1));
       expect(runtime.started[0]).toMatchObject({ agentId: 'codex', model: 'gpt-5-mini' });
       expect(runtime.dispatched[0]?.origin).toBe('lark-avatar:prefix-ai-fast');
-      expect(fake.sent[0]?.text).toContain('—— FAST');
+      expect(fake.sent[0]).toMatchObject({ markdown: true, quoteFooter: '—— FAST' });
 
       // 2) Disabled @self does not trigger
       await fake.emit(message({
@@ -3608,7 +3616,7 @@ describe('Lark avatar service', () => {
       await vi.waitFor(() => expect(fake.sent).toHaveLength(2));
       expect(fastModeFlag).toBe(true);
       expect(runtime.dispatched).toHaveLength(1); // Not dispatched as a normal LLM turn!
-      expect(fake.sent[1]?.text).toContain('—— AI');
+      expect(fake.sent[1]).toMatchObject({ markdown: true, quoteFooter: '—— AI' });
     });
 
     it('stops triggering deleted built-in /ai and @self while dispatching only user custom rules (#171)', async () => {
@@ -3648,7 +3656,202 @@ describe('Lark avatar service', () => {
       await vi.waitFor(() => expect(fake.sent).toHaveLength(1));
       expect(runtime.started[0]).toMatchObject({ agentId: 'claude', model: 'claude-haiku-4-5' });
       expect(runtime.dispatched[0]?.origin).toBe('lark-avatar:prefix-ask');
-      expect(fake.sent[0]?.text).toContain('—— ASK');
+      expect(fake.sent[0]).toMatchObject({ markdown: true, quoteFooter: '—— ASK' });
+    });
+  });
+
+  describe('rich text Markdown rendering, HTTP 400 fallback, streaming flush, topic chatMode 2/3 & deleteReaction (#188)', () => {
+    it('falls back to plain text on confirmed HTTP 400 rejection without replaying on 5xx or network errors', async () => {
+      const calls: Array<{ text: string; markdown?: boolean; quoteFooter?: string }> = [];
+      let failMode: 'http400' | 'http502' | 'network' | 'none' = 'http400';
+      const fake = fakeClient();
+      fake.client.sendText = async input => {
+        calls.push({ text: input.text, markdown: input.markdown, quoteFooter: input.quoteFooter });
+        if (failMode === 'http400' && input.markdown) {
+          throw new LarkProtocolError('LARK_GATEWAY_HTTP', '飞书网关请求失败：HTTP 400：unmarshal failed', 400);
+        }
+        if (failMode === 'http502') {
+          throw new LarkProtocolError('LARK_GATEWAY_HTTP', '飞书网关请求失败：HTTP 502：bad gateway', 502);
+        }
+        if (failMode === 'network') {
+          throw new TypeError('fetch failed');
+        }
+        return { messageId: `om_fb_${calls.length}` };
+      };
+      const service = createService({ client: fake.client });
+      await service.connectWithCookie('session=session-1; passport_web_did=device-1');
+      await service.saveConfig({ replySignature: '—— AI 替身' });
+
+      // 1) HTTP 400 确认拒绝 -> 自动降级纯文本（markdown: false, quoteFooter: undefined）并保留署名
+      await fake.emit({ messageId: 'om_fb_400', fromId: '42', chatId: 'oc_group', chatType: 2, content: '/ai 触发 400 降级' });
+      await vi.waitFor(() => expect(calls).toHaveLength(2));
+      expect(calls[0]).toEqual({ text: '第一段，第二段', markdown: true, quoteFooter: '—— AI 替身' });
+      expect(calls[1]).toEqual({ text: '第一段，第二段\n\n—— AI 替身', markdown: false, quoteFooter: undefined });
+      expect(service.drafts('sent').some(d => d.sentMessageId === 'om_fb_2')).toBe(true);
+
+      // 2) HTTP 502（结果不确定）-> 绝不盲目重放
+      calls.length = 0;
+      failMode = 'http502';
+      await fake.emit({ messageId: 'om_fb_502', fromId: '42', chatId: 'oc_group', chatType: 2, content: '/ai 触发 502' });
+      await vi.waitFor(() => expect(calls).toHaveLength(1));
+      await new Promise(resolve => setTimeout(resolve, 40));
+      expect(calls).toHaveLength(1);
+      expect(service.drafts('failed').length).toBeGreaterThanOrEqual(1);
+
+      // 3) 网络异常（结果不确定）-> 绝不盲目重放
+      calls.length = 0;
+      failMode = 'network';
+      await fake.emit({ messageId: 'om_fb_net', fromId: '42', chatId: 'oc_group', chatType: 2, content: '/ai 触发网络抖动' });
+      await vi.waitFor(() => expect(calls).toHaveLength(1));
+      await new Promise(resolve => setTimeout(resolve, 40));
+      expect(calls).toHaveLength(1);
+    });
+
+    it('holds back unclosed Markdown blocks on timed flush in replyForwardMode=all and flushes them once closed', async () => {
+      const fake = fakeClient();
+      const listeners = new Map<string, Set<(event: AgentEvent) => void>>();
+      const dispatched: Array<{ sessionId: string; taskId: string }> = [];
+      let seq = 0;
+      const runtime: LarkAvatarRuntime = {
+        async getSession(id) { return { id }; },
+        async start() { return { id: 'ses_stream_md' }; },
+        async dispatch(id) {
+          const taskId = `task_stream_${++seq}`;
+          dispatched.push({ sessionId: id, taskId });
+          return { id: taskId, status: 'queued' };
+        },
+        subscribe(id, listener) {
+          const set = listeners.get(id) ?? new Set();
+          set.add(listener);
+          listeners.set(id, set);
+          return () => set.delete(listener);
+        },
+        async getTasks() { return []; }
+      };
+      const emit = (sessionId: string, type: AgentEvent['type'], data: unknown) => {
+        seq += 1;
+        const event: AgentEvent = { id: `ev_${seq}`, sessionId, sequence: seq, type, timestamp: new Date().toISOString(), data };
+        for (const listener of listeners.get(sessionId) ?? []) listener(event);
+      };
+
+      const service = createService({ client: fake.client, runtime });
+      await service.connectWithCookie('session=session-1; passport_web_did=device-1');
+      await service.saveConfig({ replyForwardMode: 'all' });
+
+      await fake.emit({ messageId: 'om_stream_md', fromId: '42', chatId: 'oc_group', chatType: 2, content: '/ai 写一段代码' });
+      await vi.waitFor(() => expect(dispatched).toHaveLength(1));
+      const { sessionId, taskId } = dispatched[0]!;
+
+      emit(sessionId, 'task', { task: { id: taskId, status: 'running' } });
+      emit(sessionId, 'text', { text: '第一段说明。\n\n```ts\nconst x = 1;\n' });
+
+      // 等待超过 textFlushMs (800ms)：已完成的第一段发出，但未闭合的代码围栏保留在缓冲区
+      await vi.waitFor(() => expect(fake.sent).toHaveLength(1), { timeout: 2500 });
+      expect(fake.sent[0]?.text).toBe('第一段说明。');
+
+      // 补齐闭合围栏并完成任务 -> 完整代码块随后完整发出
+      emit(sessionId, 'text', { text: 'console.log(x);\n```\n' });
+      emit(sessionId, 'task', { task: { id: taskId, status: 'completed' } });
+      await vi.waitFor(() => expect(fake.sent).toHaveLength(2));
+      expect(fake.sent[1]?.text).toBe('```ts\nconst x = 1;\nconsole.log(x);\n```');
+    });
+
+    it('classifies GROUP (type=2) + chatMode 2/3 as topic across inbound, availableChats, replies and drafts', async () => {
+      const fake = fakeClient();
+      fake.availableChats.push(
+        { id: 'oc_thread_v1', name: '话题群模式2', type: 2, chatMode: 2, userCount: 5, memberCount: 5, lastMessagePosition: 10, avatarUrl: '', updateTime: Date.parse('2026-01-01T00:00:00.000Z') },
+        { id: 'oc_thread_v2', name: '话题群模式3', type: 2, chatMode: 3, userCount: 5, memberCount: 5, lastMessagePosition: 10, avatarUrl: '', updateTime: Date.parse('2026-01-01T00:00:00.000Z') }
+      );
+      fake.client.lookup = async (chatIds, userIds) => ({
+        chats: new Map(chatIds.map(id => [id, {
+          id,
+          name: id === 'oc_thread_v1' ? '话题群模式2' : id === 'oc_thread_v2' ? '话题群模式3' : '测试群',
+          type: 2,
+          chatMode: id === 'oc_thread_v1' ? 2 : id === 'oc_thread_v2' ? 3 : 1,
+          userCount: 5,
+          memberCount: 5,
+          lastMessagePosition: 10,
+          avatarUrl: ''
+        }])),
+        chatters: new Map(userIds.map(id => [id, { id, name: id === '42' ? '我' : '同事', avatarUrl: '', email: '' }]))
+      });
+
+      const service = createService({ client: fake.client });
+      await service.connectWithCookie('session=session-1; passport_web_did=device-1');
+
+      // 1) availableChats 正确识别为 topic
+      const chats = await service.availableChats();
+      expect(chats.find(c => c.id === 'oc_thread_v1')?.type).toBe('topic');
+      expect(chats.find(c => c.id === 'oc_thread_v2')?.type).toBe('topic');
+
+      // 2) 入站消息在 type=2 + chatMode=3 群中被归类为 topic 且回复携带 threadChat: true
+      await fake.emit({
+        messageId: 'om_tv2_msg',
+        fromId: '42',
+        chatId: 'oc_thread_v2',
+        chatType: 2,
+        rootId: 'om_tv2_root',
+        position: 5,
+        content: '/ai 话题群V2测试'
+      });
+      await vi.waitFor(() => expect(fake.sent).toHaveLength(1));
+      expect(fake.sent[0]).toMatchObject({
+        chatId: 'oc_thread_v2',
+        rootId: 'om_tv2_root',
+        threadChat: true,
+        markdown: true
+      });
+      const inboxItem = service.inbox().find(item => item.messageId === 'om_tv2_msg');
+      expect(inboxItem?.chatType).toBe('topic');
+      expect(inboxItem?.payload.chatMode).toBe(3);
+
+      // 3) 手动草稿仅传 target + replyRootId（无 itemId），发送时也能依据 chatMode=2 自动补齐 threadChat: true
+      const draft = await service.createDraft({
+        target: 'oc_thread_v1',
+        replyRootId: 'om_tv1_root',
+        body: '话题草稿回复'
+      });
+      await service.sendDraft(draft.id);
+      expect(fake.sent[1]).toMatchObject({
+        chatId: 'oc_thread_v1',
+        rootId: 'om_tv1_root',
+        threadChat: true
+      });
+    });
+
+    it('supports service.deleteReaction while preserving v0.4.47 OnIt ack and self-reaction echo suppression', async () => {
+      const fake = fakeClient();
+      const deleted: Array<{ messageId: string; type: string }> = [];
+      fake.client.react = async (messageId, type) => {
+        fake.reacted.push({ messageId, type });
+        return { count: 1 };
+      };
+      fake.client.deleteReaction = async (messageId, type) => {
+        deleted.push({ messageId, type });
+        return { count: 0 };
+      };
+      const service = createService({ client: fake.client });
+      await service.connectWithCookie('session=session-1; passport_web_did=device-1');
+
+      // 触发消息默认贴固定 OnIt
+      await fake.emit({
+        messageId: 'om_ack_del_1',
+        fromId: '42',
+        chatId: 'oc_group',
+        chatType: 2,
+        content: '/ai 测撤回表情'
+      });
+      await vi.waitFor(() => expect(fake.reacted).toEqual([{ messageId: 'om_ack_del_1', type: 'OnIt' }]));
+
+      // 撤回 OnIt 走 CMD_DELETE_REACTION
+      await expect(service.deleteReaction('om_ack_del_1', 'onit')).resolves.toEqual({ count: 0 });
+      expect(deleted).toEqual([{ messageId: 'om_ack_del_1', type: 'OnIt' }]);
+
+      // 非法表情参数返回 400
+      await expect(service.deleteReaction('om_ack_del_1', '不合法表情')).rejects.toMatchObject({
+        code: 'INVALID_REACTION_EMOJI',
+        statusCode: 400
+      });
     });
   });
 });

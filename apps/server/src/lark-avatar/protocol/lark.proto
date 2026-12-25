@@ -139,9 +139,22 @@ message entities {
     string innerText = 2;
     RichTextElements elements = 3;
     repeated string imageIds = 5;
+    repeated string atIds = 6;
+    repeated string anchorIds = 7;
+    int32 version = 13;
+    repeated string markdownIds = 15;
   }
   message RichTextElements {
     map<string, RichTextElement> dictionary = 1;
+    map<string, RichTextElementStyleRefs> styleRefs = 2;
+    repeated RichTextStyle styles = 3;
+    message RichTextStyle {
+      string name = 1;
+      string value = 2;
+    }
+    message RichTextElementStyleRefs {
+      repeated int32 styleIds = 1 [packed = false];
+    }
   }
   message RichTextElement {
     enum Tag {
@@ -150,10 +163,11 @@ message entities {
       TIME = 16; LINK = 17; MEDIA = 18; DOCS = 22; H1 = 23; H2 = 24; H3 = 25; UL = 26;
       OL = 27; LI = 28; QUOTE = 29; CODE = 30; CODE_BLOCK = 31; HR = 32; REACTION = 35;
       MENTION = 36; CODE_BLOCK_V2 = 37; H4 = 44; H5 = 45; H6 = 46; AT_USER_GROUP = 47;
+      MARKDOWN = 49;
     }
     Tag tag = 1;
     map<string, string> style = 2;
-    bytes property = 3;
+    optional bytes property = 3;
     repeated string childIds = 4;
     message ImageProperty {
       repeated string urls = 1;
@@ -172,6 +186,18 @@ message entities {
       string textContent = 3;
       bool isCustom = 9;
       int32 scene = 10;
+    }
+    message ULProperty {
+      enum Type { DISC = 0; CIRCLE = 1; SQUARE = 2; NONE = 3; }
+      optional Type type = 1;
+    }
+    message OLProperty {
+      enum Type { NUMBER = 0; LOWERCASE_A = 1; UPPERCASE_A = 2; LOWERCASE_ROMAN = 3; UPPERCASE_ROMAN = 4; NONE = 5; }
+      optional Type type = 1;
+      optional int32 start = 2;
+    }
+    message MarkdownProperty {
+      string content = 1;
     }
     message CodeBlockProperty { int32 language = 1; string content = 2; }
     message TextProperty { string content = 1; }
@@ -330,7 +356,8 @@ message pan {
   }
 }
 
-// 对应 x-command: 25。字段来自飞书 Web 端 lark.reactions.PutReactionRequest；
+// 对应 x-command: 25（贴表情）与 x-command: 26（撤回表情）。
+// 字段来自飞书 Web 端 lark.reactions.PutReactionRequest / DeleteReactionRequest；
 // 注意不是 messages.CreateReactionRequest（后者不存在，曾导致加表情静默失败）。
 message reactions {
   message PutReactionRequest {
@@ -340,4 +367,10 @@ message reactions {
     bool isFromMigration = 4;
   }
   message PutReactionResponse { int32 count = 1; }
+  message DeleteReactionRequest {
+    string messageId = 1;
+    string reactionType = 2;
+    int32 reactionStrategyVersion = 3;
+  }
+  message DeleteReactionResponse { int32 count = 1; }
 }
