@@ -180,7 +180,24 @@ describe('lark-avatar-status (#156)', () => {
       syncIntervalSeconds: 30
     }, 'zh-CN');
     expect(disconnected.kind).toBe('disconnected');
+    expect(disconnected.tone).toBe('neutral');
     expect(disconnected.canReconnect).toBe(false);
+
+    // 未配置分身时，即便全局禁听或 listening=false，也必须保持 neutral 未连接态而非标黄告警
+    const unconfiguredWithDisabledFlag = describeLarkAvatarConnection({
+      configured: false,
+      connected: false,
+      live: false,
+      listening: false,
+      listeningDisabled: true,
+      state: 'disconnected',
+      connectionState: 'disconnected',
+      syncLoopActive: false,
+      syncIntervalSeconds: 30
+    }, 'zh-CN');
+    expect(unconfiguredWithDisabledFlag.kind).toBe('disconnected');
+    expect(unconfiguredWithDisabledFlag.tone).toBe('neutral');
+    expect(paused.tone).toBe('neutral');
   });
 
   it('has zero CJK character leaks across all states in en-US locale', () => {

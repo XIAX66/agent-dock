@@ -177,18 +177,24 @@ describe('NodesSettingsPanel bilingual SSR, search registry, and mobile/progress
     expect(zhHtml).toContain('data-testid="nodes-scenario-remote_tunnel"');
     expect(zhHtml).toContain('data-testid="nodes-scenario-expose_self"');
     expect(zhHtml).toContain('data-testid="nodes-direct-submit-btn"');
+    expect(zhHtml).toContain('两步连入另一台机器');
+    expect(zhHtml).toContain('连接口令');
+    expect(zhHtml).toContain('data-testid="nodes-direct-cli-toggle"');
+    expect(zhHtml).not.toContain('目标机直连密钥');
+    expect(zhHtml).not.toContain('(Inbound Hubs)');
     // Zero native <select> elements
     expect(zhHtml).not.toMatch(/<select[\s>]/i);
     // Mobile 16px input guard against iOS auto-zoom
     expect(zhHtml).toContain('text-[16px]');
 
     const enHtml = renderPanel('en-US');
-    expect(enHtml).toContain('Connected Nodes');
-    expect(enHtml).toContain('Choose Your Setup Scenario');
-    expect(enHtml).toContain('LAN / Public Direct');
-    expect(enHtml).toContain('Cross-Net Reverse Tunnel');
-    expect(enHtml).toContain('Let Others Control This Host');
-    expect(enHtml).toContain('Test &amp; Add');
+    expect(enHtml).toContain('Connected Machines');
+    expect(enHtml).toContain('Add a Machine');
+    expect(enHtml).toContain('Direct Connect');
+    expect(enHtml).toContain('Remote Pairing');
+    expect(enHtml).toContain('Share This Machine');
+    expect(enHtml).toContain('Test &amp; Connect');
+    expect(enHtml).toContain('Connection Key');
     expect(enHtml).not.toMatch(/<select[\s>]/i);
     expect(CJK_RE.test(enHtml), 'en-US NodesSettingsPanel must have zero CJK characters').toBe(false);
   });
@@ -255,7 +261,7 @@ describe('NodesSettingsPanel bilingual SSR, search registry, and mobile/progress
 
     const enControlled = renderPanel('en-US');
     expect(enControlled).toContain('2/2 hubs online');
-    expect(enControlled).toContain('Connected Controllers (Inbound Hubs)');
+    expect(enControlled).toContain('Connected Controllers');
     expect(enControlled).toContain('Direct Inbound');
     expect(enControlled).toContain('One-way');
     expect(enControlled).not.toMatch(/<select[\s>]/i);

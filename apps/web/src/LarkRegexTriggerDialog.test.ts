@@ -153,6 +153,14 @@ describe('LarkRegexTriggerDialog utils & UI consistency', () => {
     expect(dialogSource).toContain('data-testid="lark-regex-msg-sender-blocked"');
     expect(dialogSource).toContain('data-testid="lark-regex-save-btn"');
     expect(cssSource).toContain('html[data-theme="dark"] .ui-regex-bubble[data-sender-blocked="true"]');
+    // 群消息自动触发排序归位：默认首屏必须是「经典正则唤起」，且 Tab 栏首位为经典正则、次位为智能值守向导
+    expect(dialogSource).toContain("useState<'regex' | 'watch'>('regex')");
+    const regexTabIdx = dialogSource.indexOf('data-testid="lark-trigger-mode-regex"');
+    const watchTabIdx = dialogSource.indexOf('data-testid="lark-trigger-mode-watch"');
+    expect(regexTabIdx).toBeGreaterThan(-1);
+    expect(watchTabIdx).toBeGreaterThan(-1);
+    expect(regexTabIdx).toBeLessThan(watchTabIdx);
+
     // 所有 antd Switch 都必须带 shrink-0 防窄屏压缩变形
     const switchTags = dialogSource.match(/<Switch\b[\s\S]*?\/>/g) ?? [];
     expect(switchTags.length).toBeGreaterThanOrEqual(4);

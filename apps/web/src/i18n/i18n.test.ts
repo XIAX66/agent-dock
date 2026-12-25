@@ -246,6 +246,7 @@ describe('Web i18n catalog integrity, AntD/dayjs sync & bilingual Settings searc
       'PaneHost.tsx',
       'PaneTypeMenu.tsx',
       'SettingsMenu.tsx',
+      'UpdateConfirmDialog.tsx',
       'BrandLogo.tsx',
       'companion/CompanionPetPicker.tsx',
       'companion/StickyNote.tsx',

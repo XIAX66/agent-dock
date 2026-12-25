@@ -67,6 +67,10 @@ export const webZhCN = {
   'settings.menu.tooltipDefault': '打开设置中心（外观、Agent、小猫、飞书、通知）',
   'settings.menu.tooltipAvailable': '打开设置中心（有新版本可升级 · 外观、Agent、小猫、飞书、通知）',
   'settings.menu.tooltipUpdating': '打开设置中心（正在升级中 · 外观、Agent、小猫、飞书、通知）',
+  'settings.menu.updateTooltipAvailable': '点击更新到 v{version}',
+  'settings.menu.updateTooltipAvailableNoVer': '点击查看并确认更新',
+  'settings.menu.updateTooltipUpdating': '正在更新到 v{version}…',
+  'settings.menu.updateTooltipUpdatingNoVer': '正在更新中…',
   'settings.menu.shareTooltip': '手机扫码访问（局域网 / 移动端控制台）',
   'settings.menu.shareAria': '在手机上打开',
 
@@ -109,7 +113,7 @@ export const webZhCN = {
 
   // Settings Center Dialog & Registry
   'settings.center.title': '设置中心',
-  'settings.center.subtitle': '总览体检 · 渐进配置 · 全局直达',
+  'settings.center.subtitle': '偏好设置与连接管理',
   'settings.center.closeAria': '关闭设置中心',
   'settings.center.searchPlaceholder': '搜索配置项、概念或关键词…',
   'settings.center.searchMobilePlaceholder': '搜索表情、白名单、声音、Webhook…',
@@ -136,7 +140,7 @@ export const webZhCN = {
   // Settings Flat Top-Level Categories
   'settings.cat.overview.label': '总览与体检',
   'settings.cat.overview.mobile': '总览',
-  'settings.cat.overview.desc': '当前生效配置、一键场景预设与前置依赖实时体检',
+  'settings.cat.overview.desc': '核心依赖体检与异常排查',
   'settings.cat.general.label': '通用与习惯',
   'settings.cat.general.mobile': '通用',
   'settings.cat.general.desc': '系统电源（永不休眠 / 开机自启）、版本更新、语言外观与输入快捷键',
@@ -145,7 +149,7 @@ export const webZhCN = {
   'settings.cat.theme-studio.desc': '浅色/暗色模式、20 套 WCAG 精选画廊、AI 定制主题与 VS Code 导入',
   'settings.cat.nodes.label': '节点互联',
   'settings.cat.nodes.mobile': '节点',
-  'settings.cat.nodes.desc': '正向直连服务器与内网反向 WSS 隧道，单控制面板聚合多台机器并跨节点派活',
+  'settings.cat.nodes.desc': '连接其他电脑或服务器，在这里统一查看和分配任务',
 
   'settings.cat.models-engines.label': '模型与运行引擎',
   'settings.cat.models-engines.mobile': '模型引擎',
@@ -319,12 +323,12 @@ export const webZhCN = {
   'settings.general.input.contextMenuDescOn': '全站启用统一风格右键菜单（按住 Shift+右键可随时呼出浏览器原生菜单）',
   'settings.general.input.contextMenuDescOff': '已关闭自定义右键菜单，全站恢复浏览器原生右键菜单',
   'settings.general.overviewHint.title': '想一键检查飞书、模型与主会话是否就绪？',
-  'settings.general.overviewHint.desc': '前往「总览与体检」查看实时依赖诊断，或一键应用常用场景预设。',
+  'settings.general.overviewHint.desc': '前往「总览与体检」检查核心依赖与异常排查。',
   'settings.general.overviewHint.cta': '前往总览与体检',
 
   // Settings Search Items
-  'settings.search.overview.title': '总览与依赖体检 / 场景预设',
-  'settings.search.overview.desc': '实时排查飞书、LLM、执行引擎与主会话依赖，或一键应用可撤销的场景预设',
+  'settings.search.overview.title': '总览与体检',
+  'settings.search.overview.desc': '检查核心依赖与配置异常，直达对应设置项',
   'settings.search.editorMode.title': '默认输入模式（富文本 / 纯文本）',
   'settings.search.editorMode.desc': '切换输入框默认使用 Markdown 富文本或原始纯文本模式，避免代码符号误转换',
   'settings.search.sendShortcut.title': '发送消息快捷键（Enter / ⌘/Ctrl+Enter / 仅点击）',
@@ -705,6 +709,10 @@ export const webEnUS: Readonly<Record<WebMessageKey, string>> = {
   'settings.menu.tooltipDefault': 'Open Settings Center (Appearance, Agents, Companion, Lark, Notifications)',
   'settings.menu.tooltipAvailable': 'Open Settings Center (Update available · Appearance, Agents, Companion, Lark, Notifications)',
   'settings.menu.tooltipUpdating': 'Open Settings Center (Updating… · Appearance, Agents, Companion, Lark, Notifications)',
+  'settings.menu.updateTooltipAvailable': 'Click to update to v{version}',
+  'settings.menu.updateTooltipAvailableNoVer': 'Click to review and install update',
+  'settings.menu.updateTooltipUpdating': 'Updating to v{version}…',
+  'settings.menu.updateTooltipUpdatingNoVer': 'Updating…',
   'settings.menu.shareTooltip': 'Open on mobile via QR code (LAN / Mobile Console)',
   'settings.menu.shareAria': 'Open on mobile',
 
@@ -747,7 +755,7 @@ export const webEnUS: Readonly<Record<WebMessageKey, string>> = {
 
   // Settings Center Dialog & Registry
   'settings.center.title': 'Settings Center',
-  'settings.center.subtitle': 'Health checks, presets & direct search',
+  'settings.center.subtitle': 'Preferences & connections',
   'settings.center.closeAria': 'Close Settings Center',
   'settings.center.searchPlaceholder': 'Search any setting, concept, or keyword…',
   'settings.center.searchMobilePlaceholder': 'Search emoji, allowlist, sound, webhook…',
@@ -774,7 +782,7 @@ export const webEnUS: Readonly<Record<WebMessageKey, string>> = {
   // Settings Flat Top-Level Categories
   'settings.cat.overview.label': 'Overview & Health',
   'settings.cat.overview.mobile': 'Overview',
-  'settings.cat.overview.desc': 'Active setup, one-click scenario presets, and live prerequisite checks',
+  'settings.cat.overview.desc': 'Core dependency checks and issue diagnostics',
   'settings.cat.general.label': 'General',
   'settings.cat.general.mobile': 'General',
   'settings.cat.general.desc': 'Power (Keep Awake / Launch at Login), updates, language, shortcuts & tools',
@@ -783,7 +791,7 @@ export const webEnUS: Readonly<Record<WebMessageKey, string>> = {
   'settings.cat.theme-studio.desc': 'Light/dark mode, 20 WCAG themes, AI palettes, VS Code import & color tokens',
   'settings.cat.nodes.label': 'Nodes',
   'settings.cat.nodes.mobile': 'Nodes',
-  'settings.cat.nodes.desc': 'Direct servers & NAT-friendly reverse WSS tunnels for unified multi-node control',
+  'settings.cat.nodes.desc': 'Connect other computers or servers to manage and run tasks in one place',
 
   'settings.cat.models-engines.label': 'Models & Engines',
   'settings.cat.models-engines.mobile': 'Models',
@@ -957,12 +965,12 @@ export const webEnUS: Readonly<Record<WebMessageKey, string>> = {
   'settings.general.input.contextMenuDescOn': 'Enable unified right-click menu across AgentDock (hold Shift+Right-Click for the browser native menu)',
   'settings.general.input.contextMenuDescOff': 'Custom context menu disabled — browser native right-click menu is active everywhere',
   'settings.general.overviewHint.title': 'Want a quick check on Lark, LLM & Main Session readiness?',
-  'settings.general.overviewHint.desc': 'Open Overview & Health for live prerequisite checks and one-click reversible presets.',
+  'settings.general.overviewHint.desc': 'Open Overview & Health to check core dependencies and issues.',
   'settings.general.overviewHint.cta': 'Open Overview & Health',
 
   // Settings Search Items
-  'settings.search.overview.title': 'Overview, Health Checks & Scenario Presets',
-  'settings.search.overview.desc': 'Inspect Lark, LLM, engine, and Main Session prerequisites or apply reversible presets',
+  'settings.search.overview.title': 'Overview & Health',
+  'settings.search.overview.desc': 'Inspect core dependencies and config issues with direct links',
   'settings.search.editorMode.title': 'Default Input Mode (Rich Text / Plain Text)',
   'settings.search.editorMode.desc': 'Switch the composer between WYSIWYG Markdown and raw plain text to keep code symbols untouched',
   'settings.search.sendShortcut.title': 'Send Message Shortcut (Enter / ⌘/Ctrl+Enter / Click only)',
