@@ -240,8 +240,14 @@ const numericIdPattern = /^\d+$/;
 
 const normalized = (value: string): string => value.trim().toLowerCase().replace(/\s+/g, '');
 
-const chatKind = (value: number): LarkChatKind =>
-  value === 1 ? 'p2p' : value === 2 ? 'group' : value === 3 ? 'topic' : 'unknown';
+export const chatKind = (value: number, chatMode = 0): LarkChatKind =>
+  value === 3 || chatMode === 2 || chatMode === 3
+    ? 'topic'
+    : value === 1
+      ? 'p2p'
+      : value === 2
+        ? 'group'
+        : 'unknown';
 
 const chatKindFromText = (value: string): LarkChatKind =>
   value === 'p2p' || value === 'group' || value === 'topic' ? value : 'unknown';
@@ -823,7 +829,7 @@ export class LarkAvatarIdResolver {
       webChatId,
       ...(chat.openChatId ? { openChatId: chat.openChatId } : {}),
       name: chat.name,
-      type: chatKind(chat.type),
+      type: chatKind(chat.type, chat.chatMode),
       ...(chat.memberCount > 0 ? { memberCount: chat.memberCount } : {})
     };
   }
@@ -931,11 +937,12 @@ export class LarkAvatarIdResolver {
     const updateTime = Number.isFinite(chat.updateTime) && chat.updateTime > 0
       ? new Date(chat.updateTime < 1_000_000_000_000 ? chat.updateTime * 1000 : chat.updateTime).toISOString()
       : current?.lastMessageAt;
+    const resolvedType = chatKind(chat.type, chat.chatMode);
     entries.set(chat.id, {
       webChatId: chat.id,
       ...(chat.openChatId ?? current?.openChatId ? { openChatId: chat.openChatId ?? current?.openChatId } : {}),
       name: chat.name || current?.name || chat.id,
-      type: chatKind(chat.type) === 'unknown' ? current?.type ?? 'unknown' : chatKind(chat.type),
+      type: resolvedType === 'unknown' ? current?.type ?? 'unknown' : resolvedType,
       ...(chat.memberCount > 0
         ? { memberCount: chat.memberCount }
         : current?.memberCount !== undefined ? { memberCount: current.memberCount } : {}),

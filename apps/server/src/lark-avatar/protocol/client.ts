@@ -10,6 +10,7 @@ import {
   decodeChattersResponse,
   decodeCompleteFileUploadResponse,
   decodeCreateFileUploadResponse,
+  decodeDeleteReactionResponse,
   decodeFeedCardsResponse,
   decodeFrame,
   decodePacket,
@@ -25,6 +26,7 @@ import {
   encodeAckPacket,
   encodeCompleteFileUploadRequest,
   encodeCreateFileUploadRequest,
+  encodeDeleteReactionRequest,
   encodeHeartbeatPacket,
   encodePacket,
   encodePullChatsRequest,
@@ -103,6 +105,8 @@ export interface LarkProtocolClientLike {
     parentId?: string;
     quote?: boolean;
     threadChat?: boolean;
+    markdown?: boolean;
+    quoteFooter?: string;
   }): Promise<{ messageId: string }>;
   uploadImage?(input: { bytes: Uint8Array; fileName: string; mimeType: string }): Promise<LarkUploadedImage>;
   downloadImage?(input: {
@@ -139,6 +143,7 @@ export interface LarkProtocolClientLike {
     cid?: string;
   }): Promise<{ messageId: string; threadId?: string }>;
   react?(messageId: string, type: string): Promise<{ count: number } | void>;
+  deleteReaction?(messageId: string, type: string): Promise<{ count: number } | void>;
   lookup?(chatIds: string[], userIds: string[]): Promise<LarkProtocolLookup>;
   messagesByIds?(messageIds: string[]): Promise<LarkIncomingMessage[]>;
   listChats?(): Promise<LarkAvailableChat[]>;
@@ -179,6 +184,8 @@ const CMD_PUSH_SID = 6000;
 const CMD_PULL_SIDS = 12001;
 /** 飞书 Web 端 reactions.PutReactionRequest 的真实 command（不是 1011）。 */
 const CMD_PUT_REACTION = 25;
+/** 飞书 Web 端 reactions.DeleteReactionRequest 的真实 command（撤回表情回应）。 */
+const CMD_DELETE_REACTION = 26;
 const HEARTBEAT_MS = 30_000;
 const FILE_UPLOAD_PART_SIZE = 4 * 1024 * 1024;
 const FILE_UPLOAD_TIMEOUT_MS = 120_000;
@@ -624,6 +631,8 @@ export class LarkProtocolClient implements LarkProtocolClientLike {
     parentId?: string;
     quote?: boolean;
     threadChat?: boolean;
+    markdown?: boolean;
+    quoteFooter?: string;
   }): Promise<{ messageId: string }> {
     const payload = encodePutMessageRequest(input);
     const content = await this.gatewayRequest(CMD_PUT_MESSAGE, payload);
@@ -1207,6 +1216,30 @@ export class LarkProtocolClient implements LarkProtocolClientLike {
           throw new LarkProtocolError('LARK_REACTION_NOT_APPLIED', '飞书网关未返回表情数量（count=0），表情可能没有加上');
         }
         return { count };
+      } catch (error) {
+        if (!isRetryableReactionError(error)) throw error;
+        const nextDelay = delaysMs[attempt];
+        if (nextDelay === undefined || nextDelay <= 0 || totalWaitedMs + nextDelay > maxWaitMs) {
+          throw error;
+        }
+        attempt += 1;
+        totalWaitedMs += nextDelay;
+        await sleep(nextDelay);
+      }
+    }
+  }
+
+  async deleteReaction(messageId: string, type: string): Promise<{ count: number }> {
+    if (!messageId || !type) return { count: 0 };
+    const { delaysMs, maxWaitMs, sleep } = this.reactionRetry;
+    let totalWaitedMs = 0;
+    let attempt = 0;
+    while (true) {
+      try {
+        const payload = await this.gatewayRequest(CMD_DELETE_REACTION, encodeDeleteReactionRequest(messageId, type));
+        const response = payload.length ? decodeDeleteReactionResponse(payload) : undefined;
+        const count = Number(response?.count ?? 0);
+        return { count: Number.isFinite(count) && count >= 0 ? count : 0 };
       } catch (error) {
         if (!isRetryableReactionError(error)) throw error;
         const nextDelay = delaysMs[attempt];

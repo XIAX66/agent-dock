@@ -8,11 +8,13 @@ import { LarkProtocolClient } from './client.js';
 import {
   decodeCompleteFileUploadRequest,
   decodeCreateFileUploadRequest,
+  decodeDeleteReactionRequest,
   decodePacket,
   decodePutReactionRequest,
   decodePutTransmitMessageRequest,
   encodeCompleteFileUploadResponse,
   encodeCreateFileUploadResponse,
+  encodeDeleteReactionResponse,
   encodePacket,
   encodePutFileResponse,
   encodePutReactionResponse,
@@ -898,5 +900,112 @@ describe('LarkProtocolClient websocket auth', () => {
     expect(expiredClient.isRunning()).toBe(false);
     expect(expiredClient.connectionState()).toBe('expired');
     expect(expiredStatuses[0]?.state).toBe('expired');
+  });
+
+  it('sends deleteReaction with CMD_DELETE_REACTION (26), accepts count=0, and retries transient errors (#188)', async () => {
+    const credentials: LarkAvatarCredentials = {
+      region: 'feishu',
+      cookies: { session: 'session-1' },
+      savedAt: 0,
+      deviceId: 'local-device',
+      appKey: 'app-key',
+      userId: 'user-1',
+      csrfToken: 'csrf',
+      webAppId: '161471'
+    };
+
+    // 1) 正常撤回（剩余 count=0 或空 payload 均视为成功）
+    let captured: { headers: Headers; body: Buffer } | undefined;
+    const okFetcher = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+      captured = {
+        headers: new Headers(init?.headers as HeadersInit),
+        body: Buffer.from(init?.body as Uint8Array)
+      };
+      return new Response(encodePacket({ payloadType: 1, cmd: 26, payload: encodeDeleteReactionResponse(0) }), { status: 200 });
+    }) as unknown as typeof fetch;
+    const client = new LarkProtocolClient({ credentials, fetcher: okFetcher });
+    await expect(client.deleteReaction('7707449809967303948', 'OnIt')).resolves.toEqual({ count: 0 });
+    expect(captured?.headers.get('x-command')).toBe('26');
+    const packet = decodePacket(captured!.body);
+    expect(packet.cmd).toBe(26);
+    expect(decodeDeleteReactionRequest(packet.payload!)).toEqual({
+      messageId: '7707449809967303948',
+      reactionType: 'OnIt'
+    });
+
+    // 2) 瞬态 503 重试成功后返回剩余数量
+    let attempts = 0;
+    const sleeps: number[] = [];
+    const flakyFetcher = (async () => {
+      attempts += 1;
+      if (attempts === 1) return new Response('unavailable', { status: 503 });
+      return new Response(encodePacket({ payloadType: 1, cmd: 26, payload: encodeDeleteReactionResponse(2) }), { status: 200 });
+    }) as unknown as typeof fetch;
+    const retryClient = new LarkProtocolClient({
+      credentials,
+      fetcher: flakyFetcher,
+      reactionRetry: { delaysMs: [10, 20], maxWaitMs: 100, sleep: async ms => { sleeps.push(ms); } }
+    });
+    await expect(retryClient.deleteReaction('7707449809967303948', 'OnIt')).resolves.toEqual({ count: 2 });
+    expect(attempts).toBe(2);
+    expect(sleeps).toEqual([10]);
+
+    // 3) 永久 400 立即失败不重试
+    let permAttempts = 0;
+    const permClient = new LarkProtocolClient({
+      credentials,
+      fetcher: (async () => {
+        permAttempts += 1;
+        return new Response(encodePacket({ payloadType: 1, cmd: 26, sid: 'reaction not found' }), { status: 400 });
+      }) as unknown as typeof fetch,
+      reactionRetry: { delaysMs: [10], maxWaitMs: 100, sleep: async () => {} }
+    });
+    await expect(permClient.deleteReaction('7707449809967303948', 'OnIt'))
+      .rejects.toMatchObject({ code: 'LARK_GATEWAY_HTTP', httpStatus: 400 });
+    expect(permAttempts).toBe(1);
+  });
+
+  it('sends markdown POST rich-text payloads via sendText when markdown or quoteFooter is enabled (#188)', async () => {
+    const credentials: LarkAvatarCredentials = {
+      region: 'feishu',
+      cookies: { session: 'session-1' },
+      savedAt: 0,
+      deviceId: 'local-device',
+      appKey: 'app-key',
+      userId: 'user-1',
+      csrfToken: 'csrf',
+      webAppId: '161471'
+    };
+    const putReqType = protoRoot.lookupType('lark.messages.PutMessageRequest');
+    const putRespType = protoRoot.lookupType('lark.messages.PutMessageResponse');
+    let decodedReq: Record<string, unknown> | undefined;
+    const fetcher = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+      const packet = decodePacket(Buffer.from(init?.body as Uint8Array));
+      expect(packet.cmd).toBe(5);
+      decodedReq = putReqType.toObject(putReqType.decode(packet.payload!), {
+        longs: String,
+        enums: Number,
+        defaults: false
+      }) as Record<string, unknown>;
+      const payload = Buffer.from(putRespType.encode(putRespType.fromObject({ message: { id: '7300099' } })).finish());
+      return new Response(encodePacket({ payloadType: 1, cmd: 5, payload }), { status: 200 });
+    }) as unknown as typeof fetch;
+
+    const client = new LarkProtocolClient({ credentials, fetcher });
+    await expect(client.sendText({
+      chatId: '900001',
+      text: '**结论**：已上线',
+      markdown: true,
+      quoteFooter: '—— AI 替身'
+    })).resolves.toEqual({ messageId: '7300099' });
+    expect(decodedReq).toMatchObject({
+      type: 2,
+      chatId: '900001',
+      content: {
+        richText: {
+          version: 1
+        }
+      }
+    });
   });
 });

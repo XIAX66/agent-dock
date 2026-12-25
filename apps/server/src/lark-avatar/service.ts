@@ -32,6 +32,11 @@ import {
   type LarkProtocolStatus
 } from './protocol/client.js';
 import {
+  cleanMarkdownReply,
+  readyMarkdownPrefix,
+  splitMarkdownReply
+} from './protocol/markdown.js';
+import {
   normalizeAvatarUrl,
   type LarkChatInfo,
   type LarkChatterInfo,
@@ -57,6 +62,7 @@ import {
   type LarkAvatarMediaLimits
 } from './media.js';
 import {
+  chatKind,
   LarkAvatarIdResolver,
   type LarkChatMatchMode,
   type LarkChatSearchResult,
@@ -639,26 +645,15 @@ const reactionTriggerSummary = (trigger: LarkAvatarReactionTrigger): LarkReactio
   updatedAt: trigger.updatedAt
 });
 
-const cleanReply = (text: string) => text
-  .trim()
-  .replace(/^```(?:markdown|text|md)?\s*/i, '')
-  .replace(/\s*```$/, '')
-  .trim();
-
-const splitMessageText = (text: string, limit = 3_500): string[] => {
-  let remaining = text.trim();
-  const chunks: string[] = [];
-  while (remaining.length > limit) {
-    let cut = remaining.lastIndexOf('\n', limit);
-    if (cut < limit / 2) cut = limit;
-    chunks.push(remaining.slice(0, cut).trim());
-    remaining = remaining.slice(cut).trimStart();
-  }
-  if (remaining) chunks.push(remaining);
-  return chunks.filter(Boolean);
+const chatTypeLabel = (type: number, chatMode = 0): string => {
+  const kind = chatKind(type, chatMode);
+  return kind === 'unknown' ? '' : kind;
 };
 
-const chatTypeLabel = (type: number): string => type === 1 ? 'p2p' : type === 2 ? 'group' : type === 3 ? 'topic' : '';
+const isConfirmedRichTextReject = (error: unknown): boolean =>
+  error instanceof LarkProtocolError
+  && error.code === 'LARK_GATEWAY_HTTP'
+  && error.httpStatus === 400;
 
 const timeMs = (value: number, fallback: number): number => {
   if (!Number.isFinite(value) || value <= 0) return fallback;
@@ -1092,7 +1087,7 @@ export class LarkAvatarService {
           chats.set(chat.id, {
             id: chat.id,
             name: chat.name || chats.get(chat.id)?.name || chat.id,
-            type: chat.type === 1 ? 'p2p' : chat.type === 2 ? 'group' : chat.type === 3 ? 'topic' : 'unknown',
+            type: chatKind(chat.type, chat.chatMode),
             ...(chat.avatarUrl ? { avatarUrl: normalizeAvatarUrl(chat.avatarUrl) } : {}),
             ...(chat.memberCount > 0 ? { memberCount: chat.memberCount } : {}),
             ...(updateTime > 0 ? { lastMessageAt: new Date(updateTime).toISOString() } : {})
@@ -1159,6 +1154,8 @@ export class LarkAvatarService {
     inThread?: boolean;
     at?: string[];
     match?: LarkChatMatchMode;
+    markdown?: boolean;
+    quoteFooter?: string;
   }): Promise<LarkAvatarSendResult> {
     const hasCard = input.card !== undefined;
     const stagedMessageId = input.stagedMessageId?.trim() || undefined;
@@ -1220,11 +1217,22 @@ export class LarkAvatarService {
     const client = this.client;
     if (!client) throw new RuntimeError('NOT_LOGGED_IN', '飞书替身 Web 网关未连接', 401);
 
+    let isTopicChat = chat.type === 'topic';
+    if (!isTopicChat && target.rootId !== undefined && input.inThread === true && chat.type === 'unknown') {
+      const knownChat = this.chatCache.get(chat.webChatId);
+      if (knownChat && chatKind(knownChat.type, knownChat.chatMode) === 'topic') {
+        isTopicChat = true;
+      }
+    }
     const replyOptions = {
       ...(target.rootId !== undefined ? { rootId: target.rootId } : {}),
       ...(target.parentId !== undefined && target.parentId !== target.rootId ? { parentId: target.parentId } : {}),
       ...(target.rootId !== undefined && input.inThread !== true ? { quote: true } : {}),
-      ...(target.rootId !== undefined && input.inThread === true && chat.type === 'topic' ? { threadChat: true } : {})
+      ...(target.rootId !== undefined && input.inThread === true && isTopicChat ? { threadChat: true } : {})
+    };
+    const markdownOptions = {
+      ...(input.markdown ? { markdown: true } : {}),
+      ...(input.quoteFooter?.trim() ? { quoteFooter: input.quoteFooter.trim() } : {})
     };
 
     const sendMentions: LarkMention[] = target.mentions.length
@@ -1238,11 +1246,12 @@ export class LarkAvatarService {
 
     // 纯文本快路径：完全保持历史返回结构不变。
     if (!hasImages && !hasFiles) {
-      const result = await client.sendText({
+      const result = await this.sendTextWithMarkdownFallback(client, {
         chatId: chat.webChatId,
         text,
         ...(sendMentions.length ? { mentions: sendMentions } : {}),
-        ...replyOptions
+        ...replyOptions,
+        ...markdownOptions
       });
       return {
         messageId: result.messageId,
@@ -1339,11 +1348,12 @@ export class LarkAvatarService {
     const attachments: LarkAvatarSentAttachment[] = [];
 
     if (hasText) {
-      const sentText = await client.sendText({
+      const sentText = await this.sendTextWithMarkdownFallback(client, {
         chatId: chat.webChatId,
         text,
         ...(sendMentions.length ? { mentions: sendMentions } : {}),
-        ...replyOptions
+        ...replyOptions,
+        ...markdownOptions
       });
       messageIds.push(sentText.messageId);
     }
@@ -1419,6 +1429,8 @@ export class LarkAvatarService {
     inThread?: boolean;
     at?: string[];
     match?: LarkChatMatchMode;
+    markdown?: boolean;
+    quoteFooter?: string;
   }): Promise<LarkAvatarSendResult> {
     const hasText = typeof input.text === 'string' && Boolean(input.text.trim());
     const hasImages = Boolean(input.images?.length);
@@ -2786,8 +2798,8 @@ export class LarkAvatarService {
     const occurred = timeMs(message.createTime, this.clock().getTime());
     const previousCursor = this.store.cursor(message.chatId);
     const staleByCursor = previousCursor !== undefined && occurred < previousCursor - 60_000;
-    const chatType = chatTypeLabel(chatTypeNumber);
     const chatMode = names.chat?.chatMode;
+    const chatType = chatTypeLabel(chatTypeNumber, chatMode);
     const anchor = threadAnchorFor(message, chatType, chatMode);
     const replyTarget = this.replyTargetFor(message, chatType, effectiveConfig, chatMode);
     const threadKey = `lark:${message.chatId}${anchor ? `:${message.threadId || anchor}` : ''}`;
@@ -2985,6 +2997,29 @@ export class LarkAvatarService {
     else this.selfReactions.delete(key);
   }
 
+  /**
+   * 撤回消息上已贴的表情回应（x-command 26）。
+   * 不增删 PutReaction 预登记的回声令牌（selfReactions），确保与固定 OnIt 回执及回声防重触发安全协作。
+   */
+  async deleteReaction(messageId: string, emoji: string): Promise<{ count: number }> {
+    const trimmedId = messageId.trim();
+    if (!trimmedId) {
+      throw new RuntimeError('INVALID_INPUT', '撤回表情缺少有效的 messageId', 400);
+    }
+    const normalized = normalizeReactionEmoji(emoji);
+    if (!normalized) {
+      throw new RuntimeError('INVALID_REACTION_EMOJI', '撤回表情必须是单个飞书表情代码（如 OnIt / OK / THUMBSUP）或常见 emoji', 400);
+    }
+    if (!this.client) {
+      throw new RuntimeError('LARK_NOT_CONNECTED', '飞书替身未连接，请先扫码登录', 409);
+    }
+    if (!this.client.deleteReaction) {
+      throw new RuntimeError('API_UNAVAILABLE', '当前飞书替身 Web 网关客户端不支持撤回表情', 501);
+    }
+    const result = await this.client.deleteReaction(trimmedId, normalized);
+    return { count: Number(result?.count ?? 0) };
+  }
+
   private replyTargetFor(
     message: ThreadDetectableMessage,
     chatType: string,
@@ -2993,8 +3028,9 @@ export class LarkAvatarService {
   ): LarkReplyTarget {
     const anchor = threadAnchorFor(message, chatType, chatMode);
     if (anchor) {
+      const isTopicChat = chatType === 'topic' || chatMode === 2 || chatMode === 3;
       return config.replyInTopic
-        ? { rootId: anchor, ...(chatType === 'topic' ? { threadChat: true } : {}) }
+        ? { rootId: anchor, ...(isTopicChat ? { threadChat: true } : {}) }
         : {};
     }
     if (!message.messageId || config.replyMode === 'direct') return {};
@@ -3005,7 +3041,9 @@ export class LarkAvatarService {
   private replyTargetFromItem(item: LarkAvatarInboxItem): LarkReplyTarget {
     const rootId = typeof item.payload.replyRootId === 'string' ? item.payload.replyRootId : '';
     const quote = item.payload.replyQuote === true;
-    const threadChat = item.payload.replyThreadChat === true || (item.chatType === 'topic' && Boolean(rootId));
+    const storedChatMode = typeof item.payload.chatMode === 'number' ? item.payload.chatMode : undefined;
+    const isTopicChat = item.chatType === 'topic' || storedChatMode === 2 || storedChatMode === 3;
+    const threadChat = item.payload.replyThreadChat === true || (isTopicChat && Boolean(rootId) && !quote);
     if (!rootId && !quote && !threadChat) {
       const config = this.store.getState()?.config;
       if (config) {
@@ -3020,7 +3058,6 @@ export class LarkAvatarService {
         const rawRootId = typeof item.payload.rootId === 'string' ? item.payload.rootId : '';
         const rawThreadId = typeof item.payload.threadId === 'string' ? item.payload.threadId : '';
         const rawPosition = typeof item.payload.position === 'number' ? item.payload.position : undefined;
-        const storedChatMode = typeof item.payload.chatMode === 'number' ? item.payload.chatMode : undefined;
         const inferredThreadMode = storedChatMode === undefined
           && rawPosition === undefined
           && isDistinctThreadId(rawThreadId, item.messageId)
@@ -3603,7 +3640,7 @@ export class LarkAvatarService {
       if (!this.runtime.send) return;
       const result = await this.runtime.send(input.sessionId, input.agentPrompt);
       if (replyForwardMode === 'none') return;
-      const text = cleanReply(result.finalText ?? '');
+      const text = cleanMarkdownReply(result.finalText ?? '');
       if (text) await this.sendAgentText({ item: input.item, sessionId: input.sessionId, text, ...signatureOpt, ...(input.replyTarget ? { replyTarget: input.replyTarget } : {}) });
       return;
     }
@@ -3622,14 +3659,21 @@ export class LarkAvatarService {
     let resolveDone!: () => void;
     const done = new Promise<void>(resolve => { resolveDone = resolve; });
 
-    const flush = () => {
+    const flush = (force = true) => {
       if (flushTimer) { clearTimeout(flushTimer); flushTimer = undefined; }
       if (replyForwardMode !== 'all') {
         textBuffer = '';
         return;
       }
-      const text = textBuffer.trim();
-      textBuffer = '';
+      let text = '';
+      if (force) {
+        text = textBuffer.trim();
+        textBuffer = '';
+      } else {
+        const split = readyMarkdownPrefix(textBuffer);
+        text = split.ready;
+        textBuffer = split.rest;
+      }
       if (!text) return;
       sendChain = sendChain.then(async () => {
         try {
@@ -3643,14 +3687,14 @@ export class LarkAvatarService {
     const scheduleFlush = () => {
       if (replyForwardMode !== 'all') return;
       if (flushTimer) clearTimeout(flushTimer);
-      flushTimer = setTimeout(flush, textFlushMs);
+      flushTimer = setTimeout(() => flush(false), textFlushMs);
       flushTimer.unref?.();
     };
     const finish = (status: string) => {
       if (settled) return;
       settled = true;
       terminal = status;
-      if (replyForwardMode === 'all') flush();
+      if (replyForwardMode === 'all') flush(true);
       resolveDone();
     };
     const process = (event: AgentEvent) => {
@@ -3801,6 +3845,49 @@ export class LarkAvatarService {
     return [...seen.values()];
   }
 
+  private async sendTextWithMarkdownFallback(
+    client: LarkProtocolClientLike,
+    input: {
+      chatId: string;
+      text: string;
+      mentions?: LarkMention[];
+      rootId?: string;
+      parentId?: string;
+      quote?: boolean;
+      threadChat?: boolean;
+      markdown?: boolean;
+      quoteFooter?: string;
+    }
+  ): Promise<{ messageId: string }> {
+    const wantRichText = Boolean(input.markdown || input.quoteFooter?.trim());
+    if (!wantRichText) {
+      return client.sendText(input);
+    }
+    try {
+      return await client.sendText(input);
+    } catch (error) {
+      if (!isConfirmedRichTextReject(error)) throw error;
+      const footer = input.quoteFooter?.trim();
+      const plainText = footer && !input.text.endsWith(footer)
+        ? `${input.text}\n\n${footer}`
+        : input.text;
+      this.log.warn(
+        `飞书替身富文本发送被网关拒绝（HTTP 400），自动降级为纯文本重发（chatId=${input.chatId}）：${errorText(error)}`
+      );
+      return client.sendText({
+        chatId: input.chatId,
+        text: plainText,
+        ...(input.mentions?.length ? { mentions: input.mentions } : {}),
+        ...(input.rootId ? { rootId: input.rootId } : {}),
+        ...(input.parentId ? { parentId: input.parentId } : {}),
+        ...(input.quote ? { quote: true } : {}),
+        ...(input.threadChat ? { threadChat: true } : {}),
+        markdown: false,
+        quoteFooter: undefined
+      });
+    }
+  }
+
   private async sendAgentText(input: {
     item: LarkAvatarInboxItem;
     sessionId?: string;
@@ -3813,9 +3900,15 @@ export class LarkAvatarService {
     const signature = input.replySignature !== undefined
       ? input.replySignature.trim()
       : (this.store.getState()?.config.replySignature.trim() ?? '');
-    const body = input.text.trim();
-    const text = signature && !body.endsWith(signature) ? `${body}\n\n${signature}` : body;
-    for (const chunk of splitMessageText(text)) {
+    const body = cleanMarkdownReply(input.text);
+    if (!body) return;
+    const quoteFooter = signature && !body.endsWith(signature) ? signature : undefined;
+    const chunkLimit = quoteFooter ? Math.max(500, 3_500 - quoteFooter.length - 4) : 3_500;
+    const chunks = splitMarkdownReply(body, chunkLimit);
+    for (let index = 0; index < chunks.length; index += 1) {
+      const chunk = chunks[index]!;
+      const chunkFooter = index === chunks.length - 1 ? quoteFooter : undefined;
+      const draftBody = chunkFooter ? `${chunk}\n\n${chunkFooter}` : chunk;
       const now = this.clock().toISOString();
       const draft: LarkAvatarDraft = {
         id: `draft_${randomUUID()}`,
@@ -3825,7 +3918,7 @@ export class LarkAvatarService {
         ...(input.replyTarget?.rootId ? { replyRootId: input.replyTarget.rootId } : {}),
         ...(input.replyTarget?.quote ? { replyQuote: true } : {}),
         ...(input.replyTarget?.threadChat ? { replyThreadChat: true } : {}),
-        body: chunk,
+        body: draftBody,
         state: 'pending',
         idempotencyKey: `agent:${input.item.messageId}:${randomUUID()}`,
         attempts: 0,
@@ -3835,17 +3928,20 @@ export class LarkAvatarService {
       this.store.saveDraft(draft);
       try {
         const mentions = await this.resolveInlineMentionsForChat(input.item.chatId, chunk);
-        const result = await client.sendText({
+        const result = await this.sendTextWithMarkdownFallback(client, {
           chatId: input.item.chatId,
           text: chunk,
           ...(mentions.length ? { mentions } : {}),
           ...(input.replyTarget?.rootId ? { rootId: input.replyTarget.rootId } : {}),
           ...(input.replyTarget?.quote ? { quote: true } : {}),
-          ...(input.replyTarget?.threadChat ? { threadChat: true } : {})
+          ...(input.replyTarget?.threadChat ? { threadChat: true } : {}),
+          markdown: true,
+          ...(chunkFooter ? { quoteFooter: chunkFooter } : {})
         });
         const sentAt = this.clock().toISOString();
         this.store.saveDraft({ ...draft, state: 'sent', sentMessageId: result.messageId, sentAt, updatedAt: sentAt });
         this.rememberSent(result.messageId, chunk);
+        if (chunkFooter) this.rememberSent(result.messageId, draftBody);
         if (input.sessionId && result.messageId) {
           this.rememberSentReplyMessage({
             messageId: result.messageId,
@@ -3875,7 +3971,7 @@ export class LarkAvatarService {
     if (this.llm) {
       try {
         const result = await this.llm.run({ prompt: draftPrompt(item), timeoutMs: 60_000 });
-        const text = cleanReply(result.text);
+        const text = cleanMarkdownReply(result.text);
         if (text) return text;
       } catch (error) {
         this.log.warn(`飞书替身生成回复失败：${error instanceof Error ? error.message : String(error)}`);
@@ -3885,7 +3981,7 @@ export class LarkAvatarService {
     try {
       const sessionId = await this.sessionForThread(item);
       const result = await this.runtime.send(sessionId, draftPrompt(item));
-      return cleanReply(result.finalText ?? '');
+      return cleanMarkdownReply(result.finalText ?? '');
     } catch (error) {
       this.log.warn(`飞书替身 Agent 生成回复失败：${error instanceof Error ? error.message : String(error)}`);
       return '';
@@ -4335,7 +4431,7 @@ export class LarkAvatarService {
       message = {
         ...message,
         ...(!message.chatName && knownChat.name ? { chatName: knownChat.name } : {}),
-        ...(!message.chatType && chatTypeLabel(knownChat.type) ? { chatType: chatTypeLabel(knownChat.type) } : {})
+        ...(!message.chatType && chatTypeLabel(knownChat.type, knownChat.chatMode) ? { chatType: chatTypeLabel(knownChat.type, knownChat.chatMode) } : {})
       };
     }
 
@@ -5271,9 +5367,9 @@ export class LarkAvatarService {
 
     const deliver = (finalText?: string | null) => {
       if (this.closed) return;
-      const text = cleanReply(finalText ?? '');
+      const text = cleanMarkdownReply(finalText ?? '');
       if (!text) return;
-      const chunks = splitMessageText(text);
+      const chunks = splitMarkdownReply(text);
       void (async () => {
         for (const chunk of chunks) {
           if (this.closed) return;
@@ -5453,14 +5549,19 @@ export class LarkAvatarService {
     const itemTarget = item ? this.replyTargetFromItem(item) : {};
     const replyRootId = input.replyRootId ?? itemTarget.rootId ?? '';
     const useItemTarget = input.replyRootId === undefined;
+    const itemChatMode = typeof item?.payload.chatMode === 'number' ? item.payload.chatMode : undefined;
+    const itemIsTopic = Boolean(item && (item.chatType === 'topic' || itemChatMode === 2 || itemChatMode === 3));
+    const replyQuote = useItemTarget && itemTarget.quote === true;
+    const replyThreadChat = (useItemTarget && itemTarget.threadChat === true)
+      || (Boolean(replyRootId) && !replyQuote && itemIsTopic);
     const draft: LarkAvatarDraft = {
       id: `draft_${randomUUID()}`,
       ...(item ? { itemId: item.id } : {}),
       ...(input.threadKey ?? item?.threadKey ? { threadKey: input.threadKey ?? item?.threadKey } : {}),
       target: input.target.trim(),
       ...(replyRootId ? { replyRootId } : {}),
-      ...(useItemTarget && itemTarget.quote ? { replyQuote: true } : {}),
-      ...(useItemTarget && itemTarget.threadChat ? { replyThreadChat: true } : {}),
+      ...(replyQuote ? { replyQuote: true } : {}),
+      ...(replyThreadChat ? { replyThreadChat: true } : {}),
       body: input.body.trim(),
       state: 'pending',
       idempotencyKey: `manual:${randomUUID()}`,
@@ -5501,13 +5602,26 @@ export class LarkAvatarService {
     const now = this.clock();
     try {
       const mentions = await this.resolveInlineMentionsForChat(draft.target, draft.body);
+      let threadChat = draft.replyThreadChat === true;
+      if (!threadChat && draft.replyRootId && !draft.replyQuote) {
+        const item = draft.itemId ? this.store.inboxItem(draft.itemId) : undefined;
+        const itemChatMode = typeof item?.payload.chatMode === 'number' ? item.payload.chatMode : undefined;
+        if (item && (item.chatType === 'topic' || itemChatMode === 2 || itemChatMode === 3)) {
+          threadChat = true;
+        } else {
+          const known = this.chatCache.get(draft.target) ?? (await this.lookupNames(draft.target, '')).chat;
+          if (known && chatKind(known.type, known.chatMode) === 'topic') {
+            threadChat = true;
+          }
+        }
+      }
       const result = await this.client.sendText({
         chatId: draft.target,
         text: draft.body,
         ...(mentions.length ? { mentions } : {}),
         ...(draft.replyRootId ? { rootId: draft.replyRootId } : {}),
         ...(draft.replyQuote ? { quote: true } : {}),
-        ...(draft.replyThreadChat ? { threadChat: true } : {})
+        ...(threadChat ? { threadChat: true } : {})
       });
       const sent: LarkAvatarDraft = {
         ...draft,
