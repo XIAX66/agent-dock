@@ -26,6 +26,7 @@ export * from './nodes.js';
 export * from './system-openers.js';
 export * from './project-summary.js';
 export * from './startup-flags.js';
+export * from './env-registry.js';
 import type { BoardRepository } from './boards.js';
 import type { ProjectMetaPatch, ProjectSummaryRecord } from './project-summary.js';
 import type { TaskRecoveryRepository } from './task-recovery.js';
