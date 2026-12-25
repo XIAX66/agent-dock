@@ -63,6 +63,8 @@ export interface HerdrAgentDriverOptions {
   homeDir?: string;
   /** Optional explicit turn timeout in ms (defaults to agent.timeout * 1000). */
   turnTimeoutMs?: number;
+  /** Optional explicit idle timeout in ms while sidecar tool calls are open (defaults to max(turnTimeoutMs, 30m)). */
+  toolCallIdleTimeoutMs?: number;
   /** Optional settle delay in ms before sending CLI command into a fresh `pane-shell` pane. Default 200ms. */
   paneShellSettleMs?: number;
   /** Optional startup wait budget in ms for `pane-shell` CLI boot output. Default 2500ms. */
@@ -76,8 +78,10 @@ interface ActiveTurnContext {
   prompt: string;
   baselineSnapshot: string;
   lastPolledSnapshot: string;
+  lastPolledPaneScreen: string;
   lastEmittedTerminalDelta: string;
   lastActivityAtMs: number;
+  lastBusyAtMs?: number;
   promptSubmitted: boolean;
   promptSubmittedAtMs: number;
   sawWorking: boolean;
@@ -1088,14 +1092,30 @@ export class HerdrAgentDriver {
             this.readPaneScreenForBlocked()
           ]);
           if (this.activeTurn !== turn) return;
-          if (read?.text) turn.lastPolledSnapshot = read.text;
+          const blockedByForeignOrStaleTurn = this.isSidecarBlockedByForeignOrStaleTurn(turn);
+          if (read?.text) {
+            const delta = diffTerminalSnapshot(turn.lastPolledSnapshot, read.text);
+            turn.lastPolledSnapshot = read.text;
+            if (delta && !blockedByForeignOrStaleTurn) {
+              turn.lastActivityAtMs = Date.now();
+              this.emitCleanedRawTerminal(turn, delta);
+            }
+          }
+          if (paneScreen) {
+            const paneDelta = diffTerminalSnapshot(turn.lastPolledPaneScreen, paneScreen);
+            turn.lastPolledPaneScreen = paneScreen;
+            if (paneDelta && !blockedByForeignOrStaleTurn) {
+              turn.lastActivityAtMs = Date.now();
+            }
+          }
           if (info.agent_status === 'working' || info.agent_status === 'blocked') {
             this.handleAgentStatusUpdate(info.agent_status, info);
             return;
           }
           // Never complete this turn on stale/foreign turn quiescence (e.g. a manual terminal
           // prompt like `hi>` finishing just before our submitted prompt starts executing).
-          if (this.isSidecarBlockedByForeignOrStaleTurn(turn)) {
+          if (blockedByForeignOrStaleTurn) {
+            turn.lastBusyAtMs = Date.now();
             if (info.completion_seq !== undefined) turn.initialCompletionSeq = info.completion_seq;
             this.scheduleIdleFinishConfirm(turn);
             return;
@@ -1112,11 +1132,13 @@ export class HerdrAgentDriver {
           const spinnerVisible = isActiveSpinnerVisible(turn.lastPolledSnapshot) || isActiveSpinnerVisible(paneScreen);
           // If an active spinner is still drawn or a sidecar tool call is still awaiting its result,
           // this was a transient TUI redraw flicker rather than a real turn completion.
+          // Only update `lastBusyAtMs` (never `lastActivityAtMs`) so a frozen spinner or stalled tool
+          // call cannot defeat the idle-timeout watchdog.
           if (
             info.agent_status !== 'done'
             && (turn.openSidecarToolIds.size > 0 || spinnerVisible)
           ) {
-            turn.lastActivityAtMs = Date.now();
+            turn.lastBusyAtMs = Date.now();
             this.scheduleIdleFinishConfirm(turn);
             return;
           }
@@ -1125,9 +1147,10 @@ export class HerdrAgentDriver {
           // after matching our user_turn before any assistant output has been produced.
           if (info.agent_status !== 'done' && this.sidecarTailer) {
             const awaitingFirstAssistantAfterPrompt = turn.sidecarTurnGate === 'matched' && !turn.sidecarEmittedAssistantActivity;
+            const lastObservedMs = Math.max(turn.lastActivityAtMs, turn.lastBusyAtMs ?? 0);
             const awaitingPostToolReply = turn.sidecarSawToolActivity
               && !turn.sidecarEmittedTextAfterLastTool
-              && Date.now() - turn.lastActivityAtMs < Math.min(12_000, Math.max(1_200, this.pollIntervalMs * 20));
+              && Date.now() - lastObservedMs < Math.min(12_000, Math.max(1_200, this.pollIntervalMs * 20));
             if (awaitingFirstAssistantAfterPrompt || awaitingPostToolReply) {
               this.scheduleIdleFinishConfirm(turn);
               return;
@@ -1455,6 +1478,9 @@ export class HerdrAgentDriver {
     } catch {
       baselineSnapshot = '';
     }
+    const baselinePaneScreen = this.isPaneShellMode()
+      ? baselineSnapshot
+      : await this.readPaneScreenForBlocked();
 
     // Silently advance sidecar cursor past any pre-existing/stale lines (never emit them into the new turn!)
     await this.drainSidecarSilently(true);
@@ -1465,6 +1491,7 @@ export class HerdrAgentDriver {
         prompt: effectivePrompt,
         baselineSnapshot,
         lastPolledSnapshot: baselineSnapshot,
+        lastPolledPaneScreen: baselinePaneScreen,
         lastEmittedTerminalDelta: '',
         lastActivityAtMs: Date.now(),
         promptSubmitted: false,
@@ -1486,13 +1513,14 @@ export class HerdrAgentDriver {
       this.activeTurn = turn;
 
       const timeoutMs = this.options.turnTimeoutMs ?? Math.max(30_000, (this.agent.timeout ?? 600) * 1000);
+      const toolCallIdleTimeoutMs = this.options.toolCallIdleTimeoutMs ?? Math.max(timeoutMs, TOOL_CALL_IDLE_TIMEOUT_MS);
       // 这里计的是“无活动”而不是整轮墙钟：持续的输出、工具调用和 sidecar 事件
       // 都会刷新 lastActivityAtMs。此前固定倒计时会把仍在产出进展的长任务误杀。
-      const timeoutCheckMs = Math.max(250, Math.min(5_000, Math.floor(timeoutMs / 4)));
+      const timeoutCheckMs = Math.max(250, Math.min(5_000, Math.floor(Math.min(timeoutMs, toolCallIdleTimeoutMs) / 4)));
       turn.timeoutTimer = setInterval(() => {
         if (this.activeTurn !== turn) return;
         const effectiveTimeoutMs = turn.openSidecarToolIds.size > 0
-          ? Math.max(timeoutMs, TOOL_CALL_IDLE_TIMEOUT_MS)
+          ? toolCallIdleTimeoutMs
           : timeoutMs;
         if (Date.now() - turn.lastActivityAtMs < effectiveTimeoutMs) return;
         this.activeTurn = undefined;
@@ -1526,12 +1554,17 @@ export class HerdrAgentDriver {
             }
             const sidecarCount = await this.pollSidecar(turn);
             const currentText = await this.readCurrentPaneText();
+            const blockedByForeignOrStaleTurn = this.isSidecarBlockedByForeignOrStaleTurn(turn);
             const delta = diffTerminalSnapshot(turn.lastPolledSnapshot, currentText);
             if (delta) {
               turn.lastPolledSnapshot = currentText;
-              turn.lastActivityAtMs = Date.now();
-              turn.sawWorking = true;
-              this.emitCleanedRawTerminal(turn, delta);
+              if (!blockedByForeignOrStaleTurn) {
+                turn.lastActivityAtMs = Date.now();
+                turn.sawWorking = true;
+                this.emitCleanedRawTerminal(turn, delta);
+              }
+            } else if (currentText) {
+              turn.lastPolledSnapshot = currentText;
             }
             if (sidecarCount > 0) {
               turn.lastActivityAtMs = Date.now();
@@ -1563,17 +1596,18 @@ export class HerdrAgentDriver {
             }
             const busy = isActiveSpinnerVisible(currentText)
               || turn.openSidecarToolIds.size > 0
-              || this.isSidecarBlockedByForeignOrStaleTurn(turn);
+              || blockedByForeignOrStaleTurn;
             if (busy) {
-              turn.lastActivityAtMs = Date.now();
-              if (!this.isSidecarBlockedByForeignOrStaleTurn(turn)) turn.sawWorking = true;
+              turn.lastBusyAtMs = Date.now();
+              if (!blockedByForeignOrStaleTurn) turn.sawWorking = true;
               return;
             }
             if (turn.sawWorking || turn.sidecarEmittedText) {
               const quietMs = turn.sidecarEmittedText
                 ? Math.min(800, Math.max(100, this.pollIntervalMs * 2))
                 : Math.min(1_500, Math.max(150, this.pollIntervalMs * 4));
-              if (Date.now() - turn.lastActivityAtMs >= quietMs) {
+              const lastObservedMs = Math.max(turn.lastActivityAtMs, turn.lastBusyAtMs ?? 0);
+              if (Date.now() - lastObservedMs >= quietMs) {
                 void this.finishActiveTurn(turn);
               }
             }
@@ -1581,22 +1615,35 @@ export class HerdrAgentDriver {
           }
 
           let text = '';
+          let blockedByForeignOrStaleTurn = false;
           if (turn.promptSubmitted) {
             const sidecarCount = await this.pollSidecar(turn);
             if (sidecarCount > 0) {
               turn.sawWorking = true;
               turn.lastActivityAtMs = Date.now();
             }
+            blockedByForeignOrStaleTurn = this.isSidecarBlockedByForeignOrStaleTurn(turn);
             text = await this.readCurrentPaneText();
             const delta = diffTerminalSnapshot(turn.lastPolledSnapshot, text);
             if (delta) {
               turn.lastPolledSnapshot = text;
-              turn.lastActivityAtMs = Date.now();
-              this.emitCleanedRawTerminal(turn, delta);
+              if (!blockedByForeignOrStaleTurn) {
+                turn.lastActivityAtMs = Date.now();
+                this.emitCleanedRawTerminal(turn, delta);
+              }
+            } else if (text) {
+              turn.lastPolledSnapshot = text;
             }
           }
           const info = await this.client.agentGet(this.targetName());
           const paneScreen = await this.readPaneScreenForBlocked();
+          if (turn.promptSubmitted && paneScreen) {
+            const paneDelta = diffTerminalSnapshot(turn.lastPolledPaneScreen, paneScreen);
+            turn.lastPolledPaneScreen = paneScreen;
+            if (paneDelta && !blockedByForeignOrStaleTurn) {
+              turn.lastActivityAtMs = Date.now();
+            }
+          }
           const detectedReason = detectPaneShellBlockedReason(paneScreen) ?? detectPaneShellBlockedReason(text);
           const blockedReason = detectedReason && !this.isDismissedBlockedScreen(paneScreen || text)
             ? detectedReason
@@ -1638,6 +1685,9 @@ export class HerdrAgentDriver {
           const text = await this.readCurrentPaneText();
           turn.baselineSnapshot = text;
           turn.lastPolledSnapshot = text;
+          turn.lastPolledPaneScreen = this.isPaneShellMode()
+            ? text
+            : await this.readPaneScreenForBlocked();
         } catch {
           // ignore
         }
@@ -1738,6 +1788,7 @@ export class HerdrAgentDriver {
           try {
             turn.promptSubmitted = true;
             turn.promptSubmittedAtMs = Date.now();
+            turn.lastActivityAtMs = Date.now();
             return await this.client.agentPrompt({
               target: this.meta.paneId ?? this.targetName(),
               text: effectivePrompt

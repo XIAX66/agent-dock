@@ -1394,3 +1394,344 @@ describe('HerdrAgentDriver herdr-native pane blocking', () => {
     }
   });
 });
+
+describe('HerdrAgentDriver turn idle-timeout and busy tracking (Issue #185)', () => {
+  it('times out a pane-shell turn when a frozen spinner stays visible without output or sidecar progress (Issue #185)', async () => {
+    const server = new MockHerdrServer({
+      onPaneInput: (pane, input, helpers) => {
+        if (input.text.startsWith('exec traecli')) {
+          helpers.appendOutput(pane.pane.pane_id, 'TRAE CLI ready\n› ');
+          return;
+        }
+        setTimeout(() => {
+          helpers.appendOutput(pane.pane.pane_id, `› ${input.text}\n• Working (1s • esc to interrupt)`);
+        }, 15);
+      }
+    });
+    try {
+      const socketPath = await server.listen();
+      const events: HerdrDriverEvent[] = [];
+      const driver = new HerdrAgentDriver(makeAgent('trae', { command: 'traecli' }), {
+        sessionId: 'ses_frozen_spinner_timeout',
+        settings: { ...DEFAULT_HERDR_ENGINE_SETTINGS, socketPath, autoStartServer: false, enableTranscriptSidecar: false },
+        pollIntervalMs: 30,
+        paneShellSettleMs: 10,
+        paneShellStartupTimeoutMs: 400,
+        turnTimeoutMs: 350,
+        onEvent: evt => events.push(evt)
+      });
+
+      await driver.start();
+      await expect(driver.send('hang on spinner')).rejects.toThrow(/Herdr turn idle timed out: no output or tool activity for 350ms/);
+      expect(events.some(e => e.type === 'completed')).toBe(false);
+      await driver.stop({ discardSession: true });
+    } finally {
+      await server.close();
+    }
+  });
+
+  it('keeps a pane-shell turn alive past turnTimeoutMs while its spinner animates and waits quietMs after busy clears before completing', async () => {
+    const server = new MockHerdrServer({
+      onPaneInput: (pane, input, helpers) => {
+        if (input.text.startsWith('exec traecli')) {
+          helpers.appendOutput(pane.pane.pane_id, 'TRAE CLI ready\n› ');
+          return;
+        }
+        const frames = [20, 150, 280, 410, 540];
+        frames.forEach((delay, idx) => {
+          setTimeout(() => {
+            pane.buffer = `• Working (${idx + 1}s • esc to interrupt)\n› `;
+            pane.revision += 1;
+          }, delay);
+        });
+        // Spinner disappears above static prompt line (zero suffix diff) > quietMs after last frame,
+        // then final output arrives within quietMs of lastBusyAtMs.
+        setTimeout(() => {
+          pane.buffer = '› ';
+          pane.revision += 1;
+        }, 700);
+        setTimeout(() => {
+          pane.buffer = 'TRAE CLI ready\nANIMATED_SPINNER_DONE\n› ';
+          pane.revision += 1;
+        }, 760);
+      }
+    });
+    try {
+      const socketPath = await server.listen();
+      const events: HerdrDriverEvent[] = [];
+      const driver = new HerdrAgentDriver(makeAgent('trae', { command: 'traecli' }), {
+        sessionId: 'ses_animated_spinner_alive',
+        settings: { ...DEFAULT_HERDR_ENGINE_SETTINGS, socketPath, autoStartServer: false, enableTranscriptSidecar: false },
+        pollIntervalMs: 30,
+        paneShellSettleMs: 10,
+        paneShellStartupTimeoutMs: 400,
+        turnTimeoutMs: 420,
+        onEvent: evt => events.push(evt)
+      });
+
+      await driver.start();
+      await expect(driver.send('run animated spinner task')).resolves.toBeUndefined();
+      expect(events.filter(e => e.type === 'text').map(e => String(e.data.text)).join('\n')).toContain('ANIMATED_SPINNER_DONE');
+      await driver.stop({ discardSession: true });
+    } finally {
+      await server.close();
+    }
+  });
+
+  it('times out a pane-shell turn on a stalled unclosed sidecar tool call after toolCallIdleTimeoutMs', async () => {
+    const tmpHome = mkdtempSync(join(tmpdir(), 'herdr-stuck-tool-'));
+    const rolloutDir = join(tmpHome, '.trae', 'cli', 'sessions', '2026', '12', '25');
+    mkdirSync(rolloutDir, { recursive: true });
+    const rolloutFile = join(rolloutDir, 'rollout-stuck-tool.jsonl');
+
+    const server = new MockHerdrServer({
+      onPaneInput: (pane, input, helpers) => {
+        if (input.text.startsWith('exec traecli')) {
+          helpers.appendOutput(pane.pane.pane_id, 'TRAE CLI ready\n› ');
+          return;
+        }
+        setTimeout(() => {
+          writeFileSync(rolloutFile, [
+            JSON.stringify({ type: 'session_meta', payload: { cwd: '/tmp/work' } }),
+            JSON.stringify({ type: 'response_item', payload: { type: 'function_call', call_id: 'stuck_tc_1', name: 'Bash', arguments: '{"cmd":"sleep 9999"}' } }),
+            ''
+          ].join('\n'));
+        }, 15);
+      }
+    });
+
+    try {
+      const socketPath = await server.listen();
+      const driver = new HerdrAgentDriver(makeAgent('trae', { command: 'traecli' }), {
+        sessionId: 'ses_stuck_open_tool',
+        settings: { ...DEFAULT_HERDR_ENGINE_SETTINGS, socketPath, autoStartServer: false, enableTranscriptSidecar: true },
+        homeDir: tmpHome,
+        pollIntervalMs: 30,
+        paneShellSettleMs: 10,
+        paneShellStartupTimeoutMs: 400,
+        turnTimeoutMs: 300,
+        toolCallIdleTimeoutMs: 450,
+        onEvent: () => undefined
+      });
+
+      await driver.start();
+      await expect(driver.send('run hung tool')).rejects.toThrow(
+        /Herdr turn idle timed out: no output or tool activity for 450ms \(waiting on 1 tool call\(s\)\)/
+      );
+      await driver.stop({ discardSession: true });
+    } finally {
+      await server.close();
+      rmSync(tmpHome, { recursive: true, force: true });
+    }
+  });
+
+  it('keeps a legitimate silent open sidecar tool call alive past turnTimeoutMs while within toolCallIdleTimeoutMs', async () => {
+    const tmpHome = mkdtempSync(join(tmpdir(), 'herdr-long-tool-'));
+    const rolloutDir = join(tmpHome, '.trae', 'cli', 'sessions', '2026', '12', '25');
+    mkdirSync(rolloutDir, { recursive: true });
+    const rolloutFile = join(rolloutDir, 'rollout-long-tool.jsonl');
+
+    const server = new MockHerdrServer({
+      onPaneInput: (pane, input, helpers) => {
+        if (input.text.startsWith('exec traecli')) {
+          helpers.appendOutput(pane.pane.pane_id, 'TRAE CLI ready\n› ');
+          return;
+        }
+        setTimeout(() => {
+          writeFileSync(rolloutFile, [
+            JSON.stringify({ type: 'session_meta', payload: { cwd: '/tmp/work' } }),
+            JSON.stringify({ type: 'response_item', payload: { type: 'function_call', call_id: 'long_tc_1', name: 'Bash', arguments: '{"cmd":"pnpm build"}' } }),
+            ''
+          ].join('\n'));
+        }, 15);
+        setTimeout(() => {
+          appendFileSync(rolloutFile, [
+            JSON.stringify({ type: 'response_item', payload: { type: 'function_call_output', call_id: 'long_tc_1', output: 'build ok' } }),
+            JSON.stringify({ type: 'response_item', payload: { type: 'message', role: 'assistant', id: 'long_m1', content: [{ type: 'output_text', text: 'SILENT_TOOL_COMPLETED' }] } }),
+            ''
+          ].join('\n'));
+        }, 460);
+      }
+    });
+
+    try {
+      const socketPath = await server.listen();
+      const events: HerdrDriverEvent[] = [];
+      const driver = new HerdrAgentDriver(makeAgent('trae', { command: 'traecli' }), {
+        sessionId: 'ses_long_silent_tool',
+        settings: { ...DEFAULT_HERDR_ENGINE_SETTINGS, socketPath, autoStartServer: false, enableTranscriptSidecar: true },
+        homeDir: tmpHome,
+        pollIntervalMs: 30,
+        paneShellSettleMs: 10,
+        paneShellStartupTimeoutMs: 400,
+        turnTimeoutMs: 280,
+        toolCallIdleTimeoutMs: 1_500,
+        onEvent: evt => events.push(evt)
+      });
+
+      await driver.start();
+      await expect(driver.send('run slow silent build')).resolves.toBeUndefined();
+      expect(events.filter(e => e.type === 'text').map(e => e.data.text)).toEqual(['SILENT_TOOL_COMPLETED']);
+      await driver.stop({ discardSession: true });
+    } finally {
+      await server.close();
+      rmSync(tmpHome, { recursive: true, force: true });
+    }
+  });
+
+  it('times out a pane-shell turn stuck behind a foreign sidecar turn without leaking foreign text', async () => {
+    const tmpHome = mkdtempSync(join(tmpdir(), 'herdr-foreign-timeout-'));
+    const rolloutDir = join(tmpHome, '.trae', 'cli', 'sessions', '2026', '12', '25');
+    mkdirSync(rolloutDir, { recursive: true });
+    const rolloutFile = join(rolloutDir, 'rollout-foreign-timeout.jsonl');
+
+    let userPromptCount = 0;
+    const server = new MockHerdrServer({
+      onPaneInput: (pane, input, helpers) => {
+        if (input.text.startsWith('exec traecli')) {
+          helpers.appendOutput(pane.pane.pane_id, 'TRAE CLI ready\n› ');
+          return;
+        }
+        userPromptCount += 1;
+        if (userPromptCount === 1) {
+          setTimeout(() => {
+            writeFileSync(rolloutFile, [
+              JSON.stringify({ type: 'session_meta', payload: { cwd: '/tmp/work' } }),
+              JSON.stringify({ type: 'event_msg', payload: { type: 'user_message', message: input.text } }),
+              JSON.stringify({ type: 'response_item', payload: { type: 'message', role: 'assistant', id: 'f_m1', content: [{ type: 'output_text', text: 'TURN_1_OK' }] } }),
+              ''
+            ].join('\n'));
+          }, 15);
+          return;
+        }
+        // Turn 2: only a foreign Live Terminal turn arrives (even with noisy terminal echo); our own prompt never appears
+        setTimeout(() => {
+          appendFileSync(rolloutFile, [
+            JSON.stringify({ type: 'event_msg', payload: { type: 'user_message', message: 'hi>' } }),
+            JSON.stringify({ type: 'response_item', payload: { type: 'message', role: 'assistant', id: 'f_m_foreign', content: [{ type: 'output_text', text: 'FOREIGN_TURN_LEAK' }] } }),
+            ''
+          ].join('\n'));
+          helpers.appendOutput(pane.pane.pane_id, 'hi>\nFOREIGN_TERMINAL_NOISE_1');
+        }, 20);
+        setTimeout(() => {
+          helpers.appendOutput(pane.pane.pane_id, 'FOREIGN_TERMINAL_NOISE_2');
+        }, 160);
+      }
+    });
+
+    try {
+      const socketPath = await server.listen();
+      const turn1Events: HerdrDriverEvent[] = [];
+      const turn2Events: HerdrDriverEvent[] = [];
+      let bucket = turn1Events;
+      const driver = new HerdrAgentDriver(makeAgent('trae', { command: 'traecli' }), {
+        sessionId: 'ses_foreign_turn_timeout',
+        settings: { ...DEFAULT_HERDR_ENGINE_SETTINGS, socketPath, autoStartServer: false, enableTranscriptSidecar: true },
+        homeDir: tmpHome,
+        pollIntervalMs: 30,
+        paneShellSettleMs: 10,
+        paneShellStartupTimeoutMs: 400,
+        turnTimeoutMs: 350,
+        onEvent: evt => bucket.push(evt)
+      });
+
+      await driver.start();
+      await driver.send('first prompt');
+      expect(turn1Events.filter(e => e.type === 'text').map(e => e.data.text)).toEqual(['TURN_1_OK']);
+
+      bucket = turn2Events;
+      await expect(driver.send('second prompt that never arrives')).rejects.toThrow(
+        /Herdr turn idle timed out: no output or tool activity for 350ms/
+      );
+      expect(turn2Events.filter(e => e.type === 'text')).toEqual([]);
+      await driver.stop({ discardSession: true });
+    } finally {
+      await server.close();
+      rmSync(tmpHome, { recursive: true, force: true });
+    }
+  });
+
+  it('times out a herdr-native idle-status CLI (e.g. omp) when its spinner freezes instead of refreshing lastActivityAtMs in scheduleIdleFinishConfirm', async () => {
+    const server = new MockHerdrServer({
+      onPrompt: (pane, text, helpers) => {
+        // OMP stays `idle` without a native `done` hook, triggering repeated scheduleIdleFinishConfirm checks
+        pane.buffer = `${text}\n◔ Reading self-update skill\n⠇ 7s ● Coze-2.2-Turbo (Max)`;
+        pane.revision += 1;
+        helpers.setStatus(pane.pane.pane_id, 'idle');
+      }
+    });
+
+    try {
+      const socketPath = await server.listen();
+      const events: HerdrDriverEvent[] = [];
+      const driver = new HerdrAgentDriver(makeAgent('omp'), {
+        sessionId: 'ses_omp_frozen_spinner_timeout',
+        settings: { ...DEFAULT_HERDR_ENGINE_SETTINGS, socketPath, autoStartServer: false, enableTranscriptSidecar: false },
+        pollIntervalMs: 30,
+        turnTimeoutMs: 350,
+        onEvent: evt => events.push(evt)
+      });
+
+      await driver.start();
+      await expect(driver.send('freeze omp spinner')).rejects.toThrow(
+        /Herdr turn idle timed out: no output or tool activity for 350ms/
+      );
+      expect(events.some(e => e.type === 'completed')).toBe(false);
+      await driver.stop({ discardSession: true });
+    } finally {
+      await server.close();
+    }
+  });
+
+  it('times out a herdr-native idle-status CLI (e.g. omp) on a stalled unclosed sidecar tool call after toolCallIdleTimeoutMs', async () => {
+    const tmpHome = mkdtempSync(join(tmpdir(), 'herdr-omp-stuck-tool-'));
+    const ompDir = join(tmpHome, '.omp', 'agent', 'sessions', '-tmp-work');
+    mkdirSync(ompDir, { recursive: true });
+    const ompFile = join(ompDir, '2026-12-25T08-00-00Z_omp-stuck.jsonl');
+
+    const server = new MockHerdrServer({
+      onPrompt: (pane, text, helpers) => {
+        helpers.setStatus(pane.pane.pane_id, 'idle');
+        setTimeout(() => {
+          writeFileSync(ompFile, [
+            JSON.stringify({ type: 'session', version: 3, id: 'omp-stuck', cwd: '/tmp/work' }),
+            JSON.stringify({ type: 'message', id: 'u_stuck', message: { role: 'user', content: [{ type: 'text', text }] } }),
+            JSON.stringify({
+              type: 'message',
+              id: 'a_stuck_tool',
+              message: {
+                role: 'assistant',
+                content: [
+                  { type: 'toolCall', id: 'omp_tc_stuck', name: 'bash', arguments: { cmd: 'sleep 9999' } }
+                ]
+              }
+            }),
+            ''
+          ].join('\n'));
+        }, 15);
+      }
+    });
+
+    try {
+      const socketPath = await server.listen();
+      const driver = new HerdrAgentDriver(makeAgent('omp'), {
+        sessionId: 'ses_omp_stuck_tool_timeout',
+        settings: { ...DEFAULT_HERDR_ENGINE_SETTINGS, socketPath, autoStartServer: false, enableTranscriptSidecar: true },
+        homeDir: tmpHome,
+        pollIntervalMs: 30,
+        turnTimeoutMs: 300,
+        toolCallIdleTimeoutMs: 450,
+        onEvent: () => undefined
+      });
+
+      await driver.start();
+      await expect(driver.send('run hung omp tool')).rejects.toThrow(
+        /Herdr turn idle timed out: no output or tool activity for 450ms \(waiting on 1 tool call\(s\)\)/
+      );
+      await driver.stop({ discardSession: true });
+    } finally {
+      await server.close();
+      rmSync(tmpHome, { recursive: true, force: true });
+    }
+  });
+});
