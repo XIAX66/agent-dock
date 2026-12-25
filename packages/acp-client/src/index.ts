@@ -251,10 +251,10 @@ export function normalizeAcpxEvent(input: unknown): NormalizedDriverEvent | unde
 function shellQuote(value: string) { return `'${value.replaceAll("'", "'\\''")}'`; }
 export function renderAgentCommand(agent: AgentConfig) { return [agent.command, ...agent.args].map(shellQuote).join(' '); }
 function isCodexAgent(agent: AgentConfig) { return agent.id === 'codex' || agent.args.includes(agentLauncherPath('codex')); }
-function isClaudeAgent(agent: AgentConfig) {
+export function isClaudeAgent(agent: Pick<AgentConfig, 'id' | 'command' | 'args'>) {
   return agent.id === 'claude'
     || agent.id === 'claude-code'
-    || agent.args.some(arg => /claude-(?:agent|code)-acp|claude-acp/i.test(arg));
+    || [agent.command, ...agent.args].some(arg => /claude-(?:agent|code)-acp|claude-acp/i.test(arg));
 }
 export function buildAcpxSessionOptions(agent: AgentConfig) {
   return {
@@ -310,10 +310,22 @@ export const ACP_CONTROL_TIMEOUT_MS = 20_000;
 
 export class AcpControlTimeoutError extends Error {
   readonly code = 'ACP_CONTROL_TIMEOUT';
-  constructor(readonly operation: string, readonly timeoutMs: number) {
-    super(`ACP control operation "${operation}" timed out after ${timeoutMs}ms`);
+  constructor(readonly operation: string, readonly timeoutMs: number, options?: { cause?: unknown }) {
+    super(
+      `ACP control operation "${operation}" timed out after ${timeoutMs}ms`,
+      options?.cause !== undefined ? { cause: options.cause } : undefined
+    );
     this.name = 'AcpControlTimeoutError';
   }
+}
+
+function isAcpxTimeoutError(error: unknown): boolean {
+  for (let current: unknown = error, depth = 0; current && depth < 5; depth++) {
+    if (current instanceof AcpControlTimeoutError) return false;
+    if (current instanceof Error && current.name === 'TimeoutError') return true;
+    current = current instanceof Error ? current.cause : undefined;
+  }
+  return false;
 }
 
 export interface AcpSetModelResult {
@@ -1345,6 +1357,11 @@ export class AcpxAdapter {
     void execution.catch(() => undefined);
     try {
       return await Promise.race([execution, timeoutPromise]);
+    } catch (error) {
+      if (isAcpxTimeoutError(error)) {
+        throw new AcpControlTimeoutError(operation, timeoutMs, { cause: error });
+      }
+      throw error;
     } finally {
       if (timer) clearTimeout(timer);
     }
@@ -1575,7 +1592,10 @@ export class AcpxAdapter {
     try {
       await this.setSessionMode(mode);
     }
-    catch (cause) { throw new Error(`无法将 Codex 权限模式设为 ${mode}，已停止执行。`, { cause }); }
+    catch (cause) {
+      if (cause instanceof AcpControlTimeoutError || this.isSessionLoadIncompatibleError(cause)) throw cause;
+      throw new Error(`无法将 Codex 权限模式设为 ${mode}，已停止执行。`, { cause });
+    }
   }
   private async applyClaudePermissionMode() {
     if (!this.handle || !isClaudeAgent(this.agent)) return;
@@ -1590,6 +1610,7 @@ export class AcpxAdapter {
       await this.setSessionMode(mode);
     }
     catch (cause) {
+      if (cause instanceof AcpControlTimeoutError || this.isSessionLoadIncompatibleError(cause)) throw cause;
       // 以 root 运行或企业策略禁用 bypass 时，Claude ACP 会拒绝该模式。
       // 退回 default 让权限请求重新经过 ACP onPermissionRequest，而不是停摆。
       if (mode === 'bypassPermissions') {
@@ -1598,6 +1619,7 @@ export class AcpxAdapter {
           return;
         }
         catch (fallbackCause) {
+          if (fallbackCause instanceof AcpControlTimeoutError || this.isSessionLoadIncompatibleError(fallbackCause)) throw fallbackCause;
           throw new Error('无法将 Claude 权限模式设为 default，已停止执行。', { cause: fallbackCause });
         }
       }
@@ -1697,9 +1719,12 @@ export class AcpxAdapter {
   }
   /** 探测当前会话底层 ACP Agent 是否支持原生不中断轮中引导（`_session/steering`）。 */
   supportsMidTurnSteering(): boolean | undefined {
-    const runtimeAny = this.runtime as unknown as { steer?: unknown };
-    if (typeof runtimeAny.steer === 'function') return this.steeringSupported ?? true;
-    return this.steeringSupported;
+    if (typeof this.steeringSupported === 'boolean') return this.steeringSupported;
+    const runtimeAny = this.runtime as unknown as { steer?: unknown; getManager?: unknown };
+    // 真实 AcpxRuntime 提供了一等 steer() 接口，但是否支持仍以底层 Agent 握手声明为准；
+    // 未暴露 manager 的自定义/测试桩 runtime 若显式注入了 steer()，则保持兼容视为支持。
+    if (typeof runtimeAny.steer === 'function' && typeof runtimeAny.getManager !== 'function') return true;
+    return undefined;
   }
   /**
    * 通过 ACP `_session/steering`（带 `idleBehavior: 'promptRequired'`）将引导消息直接注入当前运行轮次，
@@ -1721,23 +1746,36 @@ export class AcpxAdapter {
       return { outcome: 'idle', reason: 'turn_changed' };
     }
 
+    const activeHandle = this.handle;
     const runtimeAny = this.runtime as unknown as {
       steer?: (input: {
         handle: AcpRuntimeHandle;
         text: string;
         idleBehavior?: 'promptRequired';
+        signal?: AbortSignal;
       }) => Promise<{ outcome?: string; reason?: string } | boolean>;
     };
     if (typeof runtimeAny.steer === 'function') {
       try {
-        const res = await runtimeAny.steer({ handle: this.handle, text: prompt, idleBehavior: 'promptRequired' });
-        if (res === true) return { outcome: 'injected' };
+        const res = await this.withControlTimeout('steer', signal =>
+          Promise.resolve(runtimeAny.steer!({ handle: activeHandle, text: prompt, idleBehavior: 'promptRequired', signal }))
+        );
+        if (res === true) {
+          this.steeringSupported = true;
+          return { outcome: 'injected' };
+        }
         if (res === false) return { outcome: 'idle', reason: 'not_injected' };
         if (res && typeof res === 'object') {
-          if (res.outcome === 'injected') return { outcome: 'injected' };
+          if (res.outcome === 'injected') {
+            this.steeringSupported = true;
+            return { outcome: 'injected' };
+          }
           if (res.outcome === 'unsupported') {
             this.steeringSupported = false;
             return { outcome: 'unsupported', ...(res.reason ? { reason: res.reason } : {}) };
+          }
+          if (res.outcome === 'promptRequired' || res.outcome === 'idle') {
+            return { outcome: 'idle', reason: res.reason ?? 'noRunningTurn' };
           }
           return { outcome: 'idle', ...(res.reason ? { reason: res.reason } : {}) };
         }
@@ -1776,14 +1814,19 @@ export class AcpxAdapter {
       _meta: { steering: { idleBehavior: 'promptRequired' } }
     });
     try {
-      const response = typeof target.runConnectionRequest === 'function'
-        ? await target.runConnectionRequest(sendRequest)
-        : await sendRequest();
+      const response = await this.withControlTimeout('steer', signal =>
+        typeof target.runConnectionRequest === 'function'
+          ? Promise.resolve(target.runConnectionRequest(sendRequest, { signal }))
+          : Promise.resolve(sendRequest())
+      );
       const outcome = response && typeof response === 'object' ? (response as { outcome?: unknown }).outcome : undefined;
       const reason = response && typeof response === 'object' && typeof (response as { reason?: unknown }).reason === 'string'
         ? (response as { reason: string }).reason
         : undefined;
-      if (outcome === 'injected') return { outcome: 'injected' };
+      if (outcome === 'injected') {
+        this.steeringSupported = true;
+        return { outcome: 'injected' };
+      }
       if (outcome === 'unsupported') {
         this.steeringSupported = false;
         return { outcome: 'unsupported', ...(reason ? { reason } : {}) };
