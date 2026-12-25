@@ -1,3 +1,6 @@
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createRepositories } from '@agent-dock/agent-dock-storage';
 import {
@@ -74,12 +77,14 @@ describe('session-context-bridge & error classification', () => {
 
 describe('AgentDockRuntime never-brick model/gateway recovery', () => {
   let mockHerdr: MockHerdrServer | undefined;
+  const tempDirs: string[] = [];
 
   afterEach(async () => {
     if (mockHerdr) {
       await mockHerdr.close();
       mockHerdr = undefined;
     }
+    await Promise.all(tempDirs.splice(0).map(dir => rm(dir, { recursive: true, force: true })));
   });
 
   it('injects one-time SQLite context bridge on the next turn after setModel rebuilds the native session', async () => {
@@ -417,6 +422,123 @@ describe('AgentDockRuntime never-brick model/gateway recovery', () => {
       // 切换刷新目录后，活跃会话已包含 gemini-helium -> 此时可以安全复用
       const reusedHelium = await runtime.getActiveSessionConfigOptions('antigravity', 'gemini-helium');
       expect(reusedHelium?.find(o => o.id === 'model')?.currentValue).toBe('gemini-helium');
+    } finally {
+      await runtime.shutdown();
+      repos.close();
+    }
+  });
+
+  it('rebuilds with SQLite context bridge on the CURRENT turn (not delayed to next turn) when a dormant real ACPX session is rejected on session/load (#198)', async () => {
+    const cwd = await mkdtemp(join(tmpdir(), 'agentdock-issue198-acpx-bridge-'));
+    tempDirs.push(cwd);
+    const requestLog = join(cwd, 'acp-requests.jsonl');
+    const fixture = resolve('tests/fixtures/mock-acp-agent.mjs');
+    const staleAgent: AgentConfig = {
+      id: 'antigravity',
+      name: 'Google Antigravity',
+      command: process.execPath,
+      args: [fixture],
+      protocol: 'acp',
+      cwd,
+      env: {
+        mock_acp_reject_unknown_load: '1',
+        mock_request_log: requestLog
+      },
+      permissionMode: 'full-trust',
+      timeout: 15,
+      capabilities: { pause: false, resume: true },
+      builtin: false
+    };
+
+    const repos = createRepositories(':memory:');
+    await repos.agents.save(staleAgent);
+
+    const runtime1 = new AgentDockRuntime(repos, {
+      probe: () => ({ protocol: 'acp', available: true, pause: false, resume: true })
+    });
+    let sessionId = '';
+    try {
+      const session = await runtime1.start({ agentId: 'antigravity', cwd });
+      sessionId = session.id;
+      const t1 = await runtime1.send(sessionId, '请记住暗号：ORION-198');
+      expect(t1.status).toBe('completed');
+    } finally {
+      // 模拟空闲回收/守护进程重启：旧进程退出但持久化 .agentdock/acpx 记录保留在磁盘上。
+      await runtime1.shutdown();
+    }
+
+    const runtime2 = new AgentDockRuntime(repos, {
+      probe: () => ({ protocol: 'acp', available: true, pause: false, resume: true })
+    });
+    try {
+      const turn2Events: any[] = [];
+      const unsub = runtime2.subscribe(sessionId, e => turn2Events.push(e));
+      const t2 = await runtime2.send(sessionId, '暗号是什么？');
+      unsub();
+
+      expect(t2.status).toBe('completed');
+      expect(turn2Events.some(e => e.type === 'status' && e.data?.state === 'session_rebuilt')).toBe(true);
+      // 关键断言 1：当前轮次（Turn 2）本身就必须收到包含 Turn 1 历史的上下文衔接摘要，绝不能裸跑丢上下文。
+      expect(t2.sentPrompt).toContain('<previous-conversation-summary');
+      expect(t2.sentPrompt).toContain('ORION-198');
+      expect(t2.sentPrompt).toContain('[当前用户消息]\n暗号是什么？');
+
+      // 关键断言 2：下一轮（Turn 3）复用新建好的底层会话，不得再延迟/重复注入上下文摘要。
+      const t3 = await runtime2.send(sessionId, '继续下一个问题');
+      expect(t3.status).toBe('completed');
+      expect(t3.sentPrompt).toBe('继续下一个问题');
+
+      // 核实真实发送到底层 ACP 进程的 session/prompt 载荷与预期完全一致。
+      const requests = (await readFile(requestLog, 'utf8')).trim().split('\n').map(line => JSON.parse(line));
+      const prompts = requests.filter(r => r.method === 'session/prompt').map(r => r.params.prompt[0].text as string);
+      expect(prompts).toHaveLength(3);
+      expect(prompts[0]).toBe('请记住暗号：ORION-198');
+      expect(prompts[1]).toContain('<previous-conversation-summary');
+      expect(prompts[1]).toContain('ORION-198');
+      expect(prompts[2]).toBe('继续下一个问题');
+    } finally {
+      await runtime2.shutdown();
+      repos.close();
+    }
+  }, 30_000);
+
+  it('recovers when a session-incompatible reason is nested inside Error.cause or JSON-RPC data.details (#198)', async () => {
+    const repos = createRepositories(':memory:');
+    await repos.agents.save(baseAgent);
+
+    let instanceCount = 0;
+    const prompts: Array<{ instance: number; prompt: string }> = [];
+    const runtime = new AgentDockRuntime(repos, {
+      probe: () => ({ protocol: 'acp', available: true, pause: false, resume: true }),
+      driverFactory: (_agent, _protocol, onEvent) => {
+        const instance = ++instanceCount;
+        return {
+          start: vi.fn(async () => undefined),
+          send: vi.fn(async (prompt: string) => {
+            prompts.push({ instance, prompt });
+            if (instance === 1 && prompts.length === 2) {
+              const cause = Object.assign(new Error('Internal error'), {
+                data: { details: 'Resource not found: ACP session expired' }
+              });
+              throw new Error('ACP request failed', { cause });
+            }
+            onEvent({ type: 'text', data: { text: `ok-${instance}-${prompts.length}` } });
+            onEvent({ type: 'completed', data: { stopReason: 'end_turn' } });
+          }),
+          interrupt: vi.fn(async () => undefined),
+          resume: vi.fn(async () => undefined),
+          stop: vi.fn(async () => undefined)
+        };
+      }
+    });
+
+    try {
+      const session = await runtime.start({ agentId: 'claude' });
+      await runtime.send(session.id, '记住关键词：NEBULA-42');
+      const t2 = await runtime.send(session.id, '关键词是什么？');
+      expect(t2.status).toBe('completed');
+      expect(t2.sentPrompt).toContain('NEBULA-42');
+      expect(instanceCount).toBe(2);
     } finally {
       await runtime.shutdown();
       repos.close();

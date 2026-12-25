@@ -320,6 +320,32 @@ function maxIsoTimestamp(values: Array<string | null | undefined>): string | und
   return bestIso;
 }
 
+/** 沿 Error.cause 与 JSON-RPC data.details/message 链收集错误文本，供会话重建判定匹配完整原因。 */
+function collectTurnErrorMessages(error: unknown): string {
+  const parts: string[] = [];
+  const seen = new Set<string>();
+  const push = (value: unknown) => {
+    if (typeof value !== 'string') return;
+    const trimmed = value.trim();
+    if (!trimmed || seen.has(trimmed)) return;
+    seen.add(trimmed);
+    parts.push(trimmed);
+  };
+  for (let current: unknown = error, depth = 0; current && depth < 6; depth++) {
+    const record = current as { data?: unknown; message?: unknown; cause?: unknown };
+    const data = record.data;
+    if (data && typeof data === 'object') {
+      push((data as { details?: unknown }).details);
+      push((data as { message?: unknown }).message);
+    }
+    if (current instanceof Error) push(current.message);
+    else if (typeof record.message === 'string') push(record.message);
+    else if (typeof current === 'string') push(current);
+    current = record.cause;
+  }
+  return parts.length ? parts.join('\n') : describeAcpError(error);
+}
+
 export class AgentDockRuntime {
   private readonly emitter = new EventEmitter();
   private readonly drivers = new Map<string, AgentDriver>();
@@ -378,6 +404,8 @@ export class AgentDockRuntime {
   private readonly pendingRuntimeConfigs = new Map<string, { model?: string; reasoningEffort?: string; fastMode?: boolean }>();
   // 底层 provider session 因跨网关/跨模型不兼容重建后，标记下一轮需透明注入一次 SQLite 历史摘要。
   private readonly pendingContextBridge = new Set<string>();
+  // 原底层会话已因丢失/不兼容被丢弃重建的导入会话，后续重连不再携带失效的外部 resumeSessionId。
+  private readonly resumeDisabledSessions = new Set<string>();
   // 最近刚切换过模型或网关、尚未成功跑完一轮的会话；首次请求遇会话/参数不兼容时允许安全重建并重试一次。
   private readonly recentlySwitchedSessions = new Set<string>();
   // Agent 配置（含 env）变更后，标记会话下次重连时完整覆写持久化 session_options.env（含已删除的旧网关变量）。
@@ -1507,8 +1535,9 @@ export class AgentDockRuntime {
     this.emitter.emit('status', { sessionId: latest.id, state: 'idle', error, queued: this.hasQueuedTasks(latest.id) });
   }
 
-  /** 导入会话的 resume 参数：只有 source='import' 的会话才需要（重）恢复外部 ACP 会话。 */
+  /** 导入会话的 resume 参数：只有 source='import' 且未被重建丢弃的会话才需要（重）恢复外部 ACP 会话。 */
   private resumeOptions(session: Session): { resumeSessionId?: string } | undefined {
+    if (this.resumeDisabledSessions.has(session.id)) return undefined;
     return session.source === 'import' && session.sourceId ? { resumeSessionId: session.sourceId } : undefined;
   }
 
@@ -2801,12 +2830,13 @@ export class AgentDockRuntime {
         if (canAttemptSessionRebuild) {
           const inspected = await this.inspectAttemptEvents(id, attemptStartSeq).catch(() => ({ hasToolCalls: true, lastError: undefined }));
           const candidateMsg = turnAttemptError
-            ? (turnAttemptError instanceof Error ? turnAttemptError.message : String(turnAttemptError))
+            ? collectTurnErrorMessages(turnAttemptError)
             : (inspected.lastError ?? outcome.message);
           if (
             !inspected.hasToolCalls
             && isRecoverableTurnSessionError(candidateMsg, { recentlySwitched: this.recentlySwitchedSessions.has(id) })
           ) {
+            this.resumeDisabledSessions.add(id);
             await this.evictDriver(id, driver, { discardSession: true });
             if (session.engine === 'herder') await this.clearHerderPaneBinding(session);
             this.pendingContextBridge.add(id);
@@ -4642,7 +4672,7 @@ export class AgentDockRuntime {
     await Promise.allSettled(this.persistChains.values());
     this.detachedOnShutdown.clear();
     this.backgroundReattaches.clear();
-    this.sequences.clear(); this.permissions.clear(); this.lastActivity.clear(); this.activeTurns.clear(); this.activeTasks.clear(); this.activeRiskPolicies.clear(); this.inFlightSteers.clear(); this.turnStartedAt.clear(); this.interruptedTurns.clear(); this.hardInterrupts.clear(); this.driverEventChains.clear(); this.driverEventErrors.clear(); this.openToolCalls.clear(); this.pendingRuntimeConfigs.clear(); this.pendingContextBridge.clear(); this.recentlySwitchedSessions.clear(); this.replaceEnvSessions.clear(); this.recycleAfterTurn.clear(); this.driverFingerprints.clear(); this.lastModelSwitchRebuilt.clear();
+    this.sequences.clear(); this.permissions.clear(); this.lastActivity.clear(); this.activeTurns.clear(); this.activeTasks.clear(); this.activeRiskPolicies.clear(); this.inFlightSteers.clear(); this.turnStartedAt.clear(); this.interruptedTurns.clear(); this.hardInterrupts.clear(); this.driverEventChains.clear(); this.driverEventErrors.clear(); this.openToolCalls.clear(); this.pendingRuntimeConfigs.clear(); this.pendingContextBridge.clear(); this.resumeDisabledSessions.clear(); this.recentlySwitchedSessions.clear(); this.replaceEnvSessions.clear(); this.recycleAfterTurn.clear(); this.driverFingerprints.clear(); this.lastModelSwitchRebuilt.clear();
     for (const waiters of this.turnWaiters.values()) for (const resolve of waiters) resolve();
     this.turnWaiters.clear(); this.queues.clear(); this.queuedAgentPrompts.clear(); this.queuedRiskPolicies.clear(); this.queueRuns.clear(); this.emitter.removeAllListeners();
   }

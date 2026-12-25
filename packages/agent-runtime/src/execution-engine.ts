@@ -93,6 +93,7 @@ export class AcpxExecutionEngine implements ExecutionEngine {
         {
           sessionKey: session.id,
           onEvent,
+          recoverMissingSessionOnSend: false,
           ...(resumeSessionId ? { resumeSessionId } : {}),
           ...(replaceSessionEnv ? { replaceSessionEnv: true } : {})
         }
