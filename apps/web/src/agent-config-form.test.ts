@@ -15,10 +15,13 @@ import {
   nameToId,
   newAgentDraft,
   parseAgentArgs,
+  parseAgentTimeoutInput,
   parseDotenvText,
+  resolveAgentTimeoutDefaults,
   uniqueAgentId,
   updateAgentPayload,
   validateAgentModel,
+  validateAgentTimeoutField,
   validateDraft,
   validateEnvEntries,
   validateExtraModels
@@ -26,8 +29,20 @@ import {
 import type { Agent } from './api.js';
 
 describe('agentToDraft / newAgentDraft', () => {
-  it('空模板七项都为空', () => {
-    expect(newAgentDraft()).toEqual({ name: '', command: '', args: '', cwd: '', model: '', envEntries: [], extraModels: [] });
+  it('空模板自带真实具体超时推荐值，其余基础项为空', () => {
+    expect(newAgentDraft()).toEqual({
+      name: '',
+      command: '',
+      args: '',
+      cwd: '',
+      model: '',
+      envEntries: [],
+      extraModels: [],
+      modelTimeout: '600',
+      modelTimeoutCustom: false,
+      toolTimeout: '1800',
+      toolTimeoutCustom: false
+    });
   });
 
   it('回填可编辑字段与用户层环境变量（内置默认项不混入用户草稿）', () => {
@@ -507,5 +522,120 @@ describe('Agent 默认 model 编辑、清理与失效判定 (Issue #150)', () =>
     });
     expect(probeFailed.isUnavailable).toBe(false);
     expect(probeFailed.probeWarning).toBeTruthy();
+  });
+});
+
+describe('Agent modelTimeout / toolTimeout 草稿、默认值、校验与提交体 (Issue #193)', () => {
+  const baseBuiltin: Agent = {
+    id: 'codex',
+    name: 'Codex',
+    command: '/usr/local/bin/node',
+    args: ['codex-acp.mjs'],
+    protocol: 'acp',
+    env: {},
+    permissionMode: 'full-trust',
+    timeout: 600,
+    capabilities: { pause: false, resume: true },
+    builtin: true
+  };
+
+  it('未自定义超时时展示真实具体生效值，并尊重 agent.timeout 与环境变量覆写', () => {
+    const autoDraft = agentToDraft(baseBuiltin);
+    expect(autoDraft.modelTimeout).toBe('600');
+    expect(autoDraft.modelTimeoutCustom).toBe(false);
+    expect(autoDraft.toolTimeout).toBe('1800');
+    expect(autoDraft.toolTimeoutCustom).toBe(false);
+
+    const envAgent: Agent = {
+      ...baseBuiltin,
+      env: { AGENTDOCK_MODEL_TIMEOUT_SECONDS: '1500', AGENTDOCK_TOOL_TIMEOUT_SECONDS: '2400' },
+      userEnv: { AGENTDOCK_MODEL_TIMEOUT_SECONDS: '1500', AGENTDOCK_TOOL_TIMEOUT_SECONDS: '2400' }
+    };
+    const envDraft = agentToDraft(envAgent);
+    expect(envDraft.modelTimeout).toBe('1500');
+    expect(envDraft.modelTimeoutCustom).toBe(false);
+    expect(envDraft.toolTimeout).toBe('2400');
+    expect(envDraft.toolTimeoutCustom).toBe(false);
+
+    const defaults = resolveAgentTimeoutDefaults(baseBuiltin, [], 3600);
+    expect(defaults.baseModelSeconds).toBe(600);
+    expect(defaults.baseToolSeconds).toBe(3600);
+    expect(defaults.relaxesWithReasoningEffort).toBe(true);
+  });
+
+  it('校验非法非数字、空串与越界秒数，放行合法整数秒与未自定义的自动模式', () => {
+    expect(parseAgentTimeoutInput('1200')).toBe(1200);
+    expect(parseAgentTimeoutInput('12.5')).toBeUndefined();
+    expect(parseAgentTimeoutInput('abc')).toBeUndefined();
+
+    expect(validateAgentTimeoutField('10', false, 'model')).toBeUndefined();
+    expect(validateAgentTimeoutField('', true, 'model')).toBeTruthy();
+    expect(validateAgentTimeoutField('abc', true, 'model')).toBeTruthy();
+    expect(validateAgentTimeoutField('29', true, 'model')).toBeTruthy();
+    expect(validateAgentTimeoutField('86401', true, 'tool')).toBeTruthy();
+    expect(validateAgentTimeoutField('30', true, 'model')).toBeUndefined();
+    expect(validateAgentTimeoutField('86400', true, 'tool')).toBeUndefined();
+
+    const invalidBuiltinErrors = validateDraft(
+      { ...agentToDraft(baseBuiltin), modelTimeout: '10', modelTimeoutCustom: true, toolTimeout: 'abc', toolTimeoutCustom: true },
+      { builtin: true }
+    );
+    expect(invalidBuiltinErrors.map(e => e.field)).toEqual(['modelTimeout', 'toolTimeout']);
+    expect(canSave(
+      { ...agentToDraft(baseBuiltin), modelTimeout: '10', modelTimeoutCustom: true },
+      { builtin: true }
+    )).toBe(false);
+  });
+
+  it('draftToPayload 与 updateAgentPayload 正确透传自定义超时并在恢复推荐时省略字段', () => {
+    // 未自定义时不额外下发 modelTimeout/toolTimeout，保留服务端按思考深度自动放宽
+    const defaultCreate = draftToPayload({ ...newAgentDraft(), name: 'Slow Bot', command: '/bin/slow' });
+    expect('modelTimeout' in defaultCreate).toBe(false);
+    expect('toolTimeout' in defaultCreate).toBe(false);
+
+    // 自定义创建时透传整数秒
+    const customCreate = draftToPayload({
+      ...newAgentDraft(),
+      name: 'Slow Bot',
+      command: '/bin/slow',
+      modelTimeout: '1200',
+      modelTimeoutCustom: true,
+      toolTimeout: '3600',
+      toolTimeoutCustom: true
+    });
+    expect(customCreate).toMatchObject({ modelTimeout: 1200, toolTimeout: 3600 });
+
+    // 内置 Agent 覆写与一键恢复推荐（清除）
+    const withCustom = updateAgentPayload(baseBuiltin, {
+      ...agentToDraft(baseBuiltin),
+      modelTimeout: '1800',
+      modelTimeoutCustom: true,
+      toolTimeout: '7200',
+      toolTimeoutCustom: true
+    });
+    expect(withCustom).toMatchObject({ modelTimeout: 1800, toolTimeout: 7200 });
+
+    const persistedBuiltin: Agent = { ...baseBuiltin, modelTimeout: 1800, toolTimeout: 7200 };
+    const resetBuiltin = updateAgentPayload(persistedBuiltin, {
+      ...agentToDraft(persistedBuiltin),
+      modelTimeout: '600',
+      modelTimeoutCustom: false,
+      toolTimeout: '1800',
+      toolTimeoutCustom: false
+    });
+    expect('modelTimeout' in resetBuiltin).toBe(false);
+    expect('toolTimeout' in resetBuiltin).toBe(false);
+
+    // 自定义 Agent 同样支持覆写与清除
+    const persistedCustom: Agent = { ...baseBuiltin, id: 'custom-bot', builtin: false, modelTimeout: 1200, toolTimeout: 3600 };
+    const resetCustom = updateAgentPayload(persistedCustom, {
+      ...agentToDraft(persistedCustom),
+      modelTimeout: '600',
+      modelTimeoutCustom: false,
+      toolTimeout: '1800',
+      toolTimeoutCustom: false
+    });
+    expect('modelTimeout' in resetCustom).toBe(false);
+    expect('toolTimeout' in resetCustom).toBe(false);
   });
 });

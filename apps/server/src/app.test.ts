@@ -1554,6 +1554,113 @@ describe('agent enable/disable route', () => {
       repos.close();
     }
   });
+
+  it('persists, clears, and validates modelTimeout & toolTimeout via POST /api/agents and PUT /api/agents/:id (Issue #193)', async () => {
+    const repos = createRepositories(':memory:');
+    try {
+      const runtime = new AgentDockRuntime(repos, {
+        probe: () => ({ protocol: 'acp', available: true, pause: false, resume: true })
+      });
+      await runtime.initialize([{
+        id: 'claude',
+        name: 'Claude Code',
+        command: '/usr/local/bin/claude',
+        args: [],
+        protocol: 'acp',
+        env: {},
+        permissionMode: 'full-trust',
+        timeout: 600,
+        capabilities: { pause: false, resume: true },
+        builtin: true
+      }]);
+      const app = await buildApp(runtime, { lark: { env: {} } });
+      apps.push(app);
+
+      // 1. 内置 Agent 通过 PUT 持久化 modelTimeout / toolTimeout
+      const updated = await app.inject({
+        method: 'PUT',
+        url: '/api/agents/claude',
+        payload: {
+          id: 'claude',
+          name: 'Claude Code',
+          command: '/usr/local/bin/claude',
+          args: [],
+          modelTimeout: 1200,
+          toolTimeout: 3600
+        }
+      });
+      expect(updated.statusCode).toBe(200);
+      expect(updated.json()).toMatchObject({ modelTimeout: 1200, toolTimeout: 3600 });
+
+      const listed = await app.inject({ method: 'GET', url: '/api/agents?includeDisabled=1' });
+      expect(listed.statusCode).toBe(200);
+      expect(listed.json().find((a: { id: string }) => a.id === 'claude')).toMatchObject({
+        modelTimeout: 1200,
+        toolTimeout: 3600
+      });
+
+      // 2. 省略或传 null 可清除自定义超时并恢复自动策略
+      const cleared = await app.inject({
+        method: 'PUT',
+        url: '/api/agents/claude',
+        payload: {
+          id: 'claude',
+          name: 'Claude Code',
+          command: '/usr/local/bin/claude',
+          args: [],
+          modelTimeout: null
+        }
+      });
+      expect(cleared.statusCode).toBe(200);
+      expect(cleared.json().modelTimeout).toBeUndefined();
+      expect(cleared.json().toolTimeout).toBeUndefined();
+
+      // 3. 超出上下界或非整数返回 400
+      const tooLow = await app.inject({
+        method: 'PUT',
+        url: '/api/agents/claude',
+        payload: {
+          id: 'claude',
+          name: 'Claude Code',
+          command: '/usr/local/bin/claude',
+          args: [],
+          modelTimeout: 15
+        }
+      });
+      expect(tooLow.statusCode).toBe(400);
+      expect(tooLow.json().error.code).toBe('INVALID_AGENT_CONFIG');
+
+      const tooHigh = await app.inject({
+        method: 'POST',
+        url: '/api/agents',
+        payload: {
+          id: 'custom-slow',
+          name: 'Custom Slow',
+          command: '/bin/echo',
+          toolTimeout: 99_999
+        }
+      });
+      expect(tooHigh.statusCode).toBe(400);
+      expect(tooHigh.json().error.code).toBe('INVALID_AGENT_CONFIG');
+
+      // 4. 自定义 Agent 创建时透传持久化
+      const created = await app.inject({
+        method: 'POST',
+        url: '/api/agents',
+        payload: {
+          id: 'custom-slow',
+          name: 'Custom Slow',
+          command: '/bin/echo',
+          modelTimeout: 1800,
+          toolTimeout: 7200
+        }
+      });
+      expect(created.statusCode).toBe(200);
+      expect(created.json()).toMatchObject({ id: 'custom-slow', modelTimeout: 1800, toolTimeout: 7200 });
+    } finally {
+      repos.close();
+    }
+  });
 });
 
 describe('web access gate', () => {

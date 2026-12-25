@@ -1,9 +1,9 @@
 import { Spinner } from './Loaders';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { AlertTriangle, BarChart3, Bot, CheckCircle2, KeyRound, MessagesSquare, Plug, Plus, Puzzle, RefreshCw, Search, Sparkles, X } from 'lucide-react';
+import { AlertTriangle, BarChart3, Bot, CheckCircle2, Clock, KeyRound, MessagesSquare, Plug, Plus, Puzzle, RefreshCw, Search, Sparkles, X } from 'lucide-react';
 import { Input, Segmented } from 'antd';
-import { formatModelDisplayId } from '@agent-dock/agent-dock-shared';
+import { formatAgentTimeoutDuration, formatModelDisplayId, isValidAgentTimeoutSeconds } from '@agent-dock/agent-dock-shared';
 import { api, type Agent, type RescanAgentsResult } from './api';
 import { ConfirmDialog } from './ui-controls';
 import { HoverTooltip } from './HoverTooltip';
@@ -15,6 +15,8 @@ import {
   draftToPayload,
   evaluateAgentModelAvailability,
   newAgentDraft,
+  parseAgentTimeoutInput,
+  resolveAgentTimeoutDefaults,
   uniqueAgentId,
   updateAgentPayload,
   validateDraft,
@@ -26,6 +28,7 @@ import {
 import { AgentDefaultModelField } from './AgentDefaultModelField';
 import { AgentEnvEditor } from './AgentEnvEditor';
 import { AgentExtraModelsEditor } from './AgentExtraModelsEditor';
+import { AgentTimeoutsEditor } from './AgentTimeoutsEditor';
 import { LlmEndpointPanel } from './LlmEndpointPanel';
 import { SideChatConfigPanel } from './SideChatConfigPanel';
 import { OutputPluginsCenterPanel } from './output-plugins/OutputPluginsCenterPanel';
@@ -209,6 +212,7 @@ export function AgentsManagePanel({
   const [dotenvErrors, setDotenvErrors] = useState<DotenvParseError[]>([]);
   const [resetSeq, setResetSeq] = useState(0);
   const [submitAttempted, setSubmitAttempted] = useState(false);
+  const [timeoutsAdvOpen, setTimeoutsAdvOpen] = useState(false);
   const [envAdvOpen, setEnvAdvOpen] = useState(false);
   const [deleteConfirm, setDeleteConfirm] = useState(false);
   const [saveMessage, setSaveMessage] = useState<string>();
@@ -290,7 +294,17 @@ export function AgentsManagePanel({
       focusInvalidField({ fieldId: 'agent-default-model' });
       return;
     }
-    if (dotenvErrors.length > 0) {
+    if (first?.field === 'modelTimeout') {
+      setTimeoutsAdvOpen(true);
+      focusInvalidField({ fieldId: 'agent-model-timeout' });
+      return;
+    }
+    if (first?.field === 'toolTimeout') {
+      setTimeoutsAdvOpen(true);
+      focusInvalidField({ fieldId: 'agent-tool-timeout' });
+      return;
+    }
+    if (first?.field === 'envEntries' || dotenvErrors.length > 0) {
       setEnvAdvOpen(true);
       focusInvalidField({ fieldId: 'agent-env-advanced' });
     }
@@ -302,6 +316,42 @@ export function AgentsManagePanel({
     [draft.envEntries]
   );
   const extraModelsCount = (draft.extraModels ?? []).length;
+  const parsedCustomModelTimeout = draft.modelTimeoutCustom
+    ? parseAgentTimeoutInput(draft.modelTimeout)
+    : undefined;
+  const validCustomModelTimeout = parsedCustomModelTimeout !== undefined && isValidAgentTimeoutSeconds(parsedCustomModelTimeout)
+    ? parsedCustomModelTimeout
+    : undefined;
+  const timeoutDefaults = useMemo(
+    () => resolveAgentTimeoutDefaults(
+      isNew ? undefined : selected,
+      draft.envEntries,
+      validCustomModelTimeout
+    ),
+    [isNew, selected, draft.envEntries, validCustomModelTimeout]
+  );
+  const parsedCustomToolTimeout = draft.toolTimeoutCustom
+    ? parseAgentTimeoutInput(draft.toolTimeout)
+    : undefined;
+  const validCustomToolTimeout = parsedCustomToolTimeout !== undefined && isValidAgentTimeoutSeconds(parsedCustomToolTimeout)
+    ? parsedCustomToolTimeout
+    : undefined;
+  const effectiveModelTimeoutSeconds = validCustomModelTimeout ?? timeoutDefaults.baseModelSeconds;
+  const effectiveToolTimeoutSeconds = validCustomToolTimeout ?? timeoutDefaults.baseToolSeconds;
+  const customizedTimeoutCount = Number(Boolean(draft.modelTimeoutCustom)) + Number(Boolean(draft.toolTimeoutCustom));
+  const timeoutSummaryChips = useMemo(
+    () => [
+      L(
+        `模型 ${formatAgentTimeoutDuration(effectiveModelTimeoutSeconds, 'zh-CN')}`,
+        `Model ${formatAgentTimeoutDuration(effectiveModelTimeoutSeconds, 'en-US')}`
+      ),
+      L(
+        `工具 ${formatAgentTimeoutDuration(effectiveToolTimeoutSeconds, 'zh-CN')}`,
+        `Tool ${formatAgentTimeoutDuration(effectiveToolTimeoutSeconds, 'en-US')}`
+      )
+    ],
+    [L, effectiveModelTimeoutSeconds, effectiveToolTimeoutSeconds]
+  );
   const modelAvailability = useMemo(
     () => evaluateAgentModelAvailability({
       configuredModel: draft.model,
@@ -603,7 +653,48 @@ export function AgentsManagePanel({
                 />
               </div>
 
-              {/* 折叠高级区 #1：环境变量与密钥 */}
+              {/* 折叠高级区 #1：响应与工具超时 */}
+              <SettingsDisclosureSection
+                groupId="agent-timeouts-advanced"
+                open={timeoutsAdvOpen}
+                onOpenChange={setTimeoutsAdvOpen}
+                icon={Clock}
+                title={L('响应与工具超时', 'Response & Tool Timeouts')}
+                description={L('单轮连续无新输出达到上限时自动取消，长思考或慢响应场景可按需调大。', 'Cancels a turn after continuous inactivity; increase for long reasoning or slow models.')}
+                customizedCount={customizedTimeoutCount}
+                customizedLabel={L(`已自定义 ${customizedTimeoutCount} 项`, `${customizedTimeoutCount} custom`)}
+                summaryChips={timeoutSummaryChips}
+              >
+                <AgentTimeoutsEditor
+                  modelTimeout={draft.modelTimeout ?? ''}
+                  modelTimeoutCustom={Boolean(draft.modelTimeoutCustom)}
+                  toolTimeout={draft.toolTimeout ?? ''}
+                  toolTimeoutCustom={Boolean(draft.toolTimeoutCustom)}
+                  defaults={timeoutDefaults}
+                  modelError={errorByField.get('modelTimeout')}
+                  toolError={errorByField.get('toolTimeout')}
+                  onModelTimeoutChange={modelTimeout => patch({ modelTimeout, modelTimeoutCustom: true })}
+                  onModelTimeoutPreset={seconds => {
+                    if (!draft.modelTimeoutCustom && seconds === timeoutDefaults.baseModelSeconds) return;
+                    patch({ modelTimeout: String(seconds), modelTimeoutCustom: true });
+                  }}
+                  onModelTimeoutReset={() => patch({
+                    modelTimeout: String(timeoutDefaults.baseModelSeconds),
+                    modelTimeoutCustom: false
+                  })}
+                  onToolTimeoutChange={toolTimeout => patch({ toolTimeout, toolTimeoutCustom: true })}
+                  onToolTimeoutPreset={seconds => {
+                    if (!draft.toolTimeoutCustom && seconds === timeoutDefaults.baseToolSeconds) return;
+                    patch({ toolTimeout: String(seconds), toolTimeoutCustom: true });
+                  }}
+                  onToolTimeoutReset={() => patch({
+                    toolTimeout: String(timeoutDefaults.baseToolSeconds),
+                    toolTimeoutCustom: false
+                  })}
+                />
+              </SettingsDisclosureSection>
+
+              {/* 折叠高级区 #2：环境变量与密钥 */}
               <SettingsDisclosureSection
                 groupId="agent-env-advanced"
                 open={envAdvOpen}
@@ -708,6 +799,46 @@ export function AgentsManagePanel({
                   />
                 </div>
               )}
+
+              <SettingsDisclosureSection
+                groupId="agent-timeouts-advanced"
+                open={timeoutsAdvOpen}
+                onOpenChange={setTimeoutsAdvOpen}
+                icon={Clock}
+                title={L('响应与工具超时', 'Response & Tool Timeouts')}
+                description={L('单轮连续无新输出达到上限时自动取消，长思考或慢响应场景可按需调大。', 'Cancels a turn after continuous inactivity; increase for long reasoning or slow models.')}
+                customizedCount={customizedTimeoutCount}
+                customizedLabel={L(`已自定义 ${customizedTimeoutCount} 项`, `${customizedTimeoutCount} custom`)}
+                summaryChips={timeoutSummaryChips}
+              >
+                <AgentTimeoutsEditor
+                  modelTimeout={draft.modelTimeout ?? ''}
+                  modelTimeoutCustom={Boolean(draft.modelTimeoutCustom)}
+                  toolTimeout={draft.toolTimeout ?? ''}
+                  toolTimeoutCustom={Boolean(draft.toolTimeoutCustom)}
+                  defaults={timeoutDefaults}
+                  modelError={errorByField.get('modelTimeout')}
+                  toolError={errorByField.get('toolTimeout')}
+                  onModelTimeoutChange={modelTimeout => patch({ modelTimeout, modelTimeoutCustom: true })}
+                  onModelTimeoutPreset={seconds => {
+                    if (!draft.modelTimeoutCustom && seconds === timeoutDefaults.baseModelSeconds) return;
+                    patch({ modelTimeout: String(seconds), modelTimeoutCustom: true });
+                  }}
+                  onModelTimeoutReset={() => patch({
+                    modelTimeout: String(timeoutDefaults.baseModelSeconds),
+                    modelTimeoutCustom: false
+                  })}
+                  onToolTimeoutChange={toolTimeout => patch({ toolTimeout, toolTimeoutCustom: true })}
+                  onToolTimeoutPreset={seconds => {
+                    if (!draft.toolTimeoutCustom && seconds === timeoutDefaults.baseToolSeconds) return;
+                    patch({ toolTimeout: String(seconds), toolTimeoutCustom: true });
+                  }}
+                  onToolTimeoutReset={() => patch({
+                    toolTimeout: String(timeoutDefaults.baseToolSeconds),
+                    toolTimeoutCustom: false
+                  })}
+                />
+              </SettingsDisclosureSection>
 
               <SettingsDisclosureSection
                 groupId="agent-env-advanced"

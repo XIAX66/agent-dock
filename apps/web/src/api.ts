@@ -375,6 +375,8 @@ export type Agent = {
   systemPrompt?: string;
   permissionMode: PermissionMode;
   timeout: number;
+  modelTimeout?: number;
+  toolTimeout?: number;
   capabilities: { pause: boolean; resume: boolean };
   builtin: boolean;
   disabled?: boolean;
