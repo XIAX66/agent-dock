@@ -453,6 +453,16 @@ describe('settings-registry 5-group / 13-category IA, legacy mapping & field-lev
     expect(envHits[0]?.id).toBe('agent-env-vars');
     expect(envHits[0]?.expandAdvancedGroup).toBe('agent-env-advanced');
 
+    // 超时 / modelTimeout / toolTimeout -> agents + agent-timeouts-advanced (Issue #193)
+    const timeoutZhHits = searchSettingsItems('响应超时');
+    expect(timeoutZhHits[0]?.id).toBe('agent-timeouts');
+    expect(timeoutZhHits[0]?.category).toBe('agents');
+    expect(timeoutZhHits[0]?.expandAdvancedGroup).toBe('agent-timeouts-advanced');
+    expect(searchSettingsItems('超时').some(item => item.id === 'agent-timeouts')).toBe(true);
+    expect(searchSettingsItems('modelTimeout')[0]?.id).toBe('agent-timeouts');
+    expect(searchSettingsItems('toolTimeout')[0]?.id).toBe('agent-timeouts');
+    expect(searchSettingsItems('model timeout', { locale: 'en-US' })[0]?.id).toBe('agent-timeouts');
+
     // 既有高频检索回归保持
     expect(searchSettingsItems('飞书 正则')[0]?.category).toBe('lark-regex');
     expect(searchSettingsItems('主题工坊')[0]?.id).toBe('theme-studio');

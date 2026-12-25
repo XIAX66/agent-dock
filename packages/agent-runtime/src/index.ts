@@ -183,6 +183,7 @@ export interface AgentDriver {
   setModel?(model: string): Promise<void>;
   setReasoningEffort?(reasoningEffort: string): Promise<void>;
   setFastMode?(enabled: boolean): Promise<void>;
+  updateTimeouts?(timeouts: { timeout: number; modelTimeout?: number; toolTimeout?: number }): void;
   getFastModeStatus?(): Promise<{ supported: boolean; enabled: boolean; reason?: string }>;
   getConfigOptions?(): Array<Record<string, any>> | undefined;
   getCurrentModel?(): string | undefined;
@@ -899,6 +900,8 @@ export class AgentDockRuntime {
     if (extraModels.length > 0) agent.extraModels = extraModels;
     else delete agent.extraModels;
     if (!agent.model) delete agent.model;
+    if (agent.modelTimeout === undefined) delete agent.modelTimeout;
+    if (agent.toolTimeout === undefined) delete agent.toolTimeout;
     await this.repos.agents.save(agent);
     return agent;
   }
@@ -909,6 +912,19 @@ export class AgentDockRuntime {
     if ((previous.engine ?? undefined) !== (next.engine ?? undefined)) return true;
     if (JSON.stringify(previous.args ?? []) !== JSON.stringify(next.args ?? [])) return true;
     return !areEnvRecordsEqual(previous.env, next.env);
+  }
+
+  private async syncLiveDriverTimeoutsForAgent(agent: AgentConfig): Promise<void> {
+    const sessions = await this.repos.sessions.list();
+    for (const session of sessions) {
+      if (session.agentId !== agent.id || session.archivedAt) continue;
+      const liveDriver = this.drivers.get(session.id);
+      liveDriver?.updateTimeouts?.({
+        timeout: agent.timeout,
+        modelTimeout: agent.modelTimeout,
+        toolTimeout: agent.toolTimeout
+      });
+    }
   }
 
   private async recycleSessionsForAgent(agentId: string): Promise<void> {
@@ -984,6 +1000,8 @@ export class AgentDockRuntime {
     if (extraModels.length > 0) agent.extraModels = extraModels;
     else delete agent.extraModels;
     if (!agent.model) delete agent.model;
+    if (agent.modelTimeout === undefined) delete agent.modelTimeout;
+    if (agent.toolTimeout === undefined) delete agent.toolTimeout;
 
     // 当用户显式配置了非空默认 model 且不属于 extraModels，且当前运行时配置（env/command/args/cwd/engine）未变更时，
     // 若已存在可信的已探测模型目录，则校验该模型是否可用，避免将失效模型重新写入持久化配置引发 403 自锁（Issue #150）。
@@ -1007,9 +1025,14 @@ export class AgentDockRuntime {
       }
     }
 
+    const timeoutsChanged = existing.timeout !== agent.timeout
+      || existing.modelTimeout !== agent.modelTimeout
+      || existing.toolTimeout !== agent.toolTimeout;
     await this.repos.agents.save(agent);
     if (runtimeConfigChanged) {
       await this.recycleSessionsForAgent(id);
+    } else if (timeoutsChanged) {
+      await this.syncLiveDriverTimeoutsForAgent(agent);
     }
     return agent;
   }

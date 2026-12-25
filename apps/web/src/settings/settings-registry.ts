@@ -674,6 +674,22 @@ const RAW_SETTINGS_SEARCH_ITEMS: readonly RawSettingsSearchItem[] = [
     keywords: ['agent', '智能体', '助手', '内置', '自定义', '探测', '停用', '启用', 'zhinengti', 'zhushou', 'zidingyi', 'tance', 'guanli', 'znt', 'claude', 'codex', 'gemini', 'cursor', 'opencode', 'antigravity', 'cli', 'probe']
   },
   {
+    id: 'agent-timeouts',
+    kind: 'field',
+    titleBi: ['Agent 响应与工具执行超时', 'Agent Response & Tool Timeouts'],
+    descriptionBi: ['调整等待模型响应与工具执行无输出超时，避免长思考或慢响应被提前取消', 'Adjust model response and tool execution idle timeouts to prevent premature cancellation during long reasoning'],
+    breadcrumbBi: ['AI 助手 › 响应与工具超时', 'Agents › Response & Tool Timeouts'],
+    category: 'agents',
+    fieldAnchor: 'agent-timeouts-advanced',
+    expandAdvancedGroup: 'agent-timeouts-advanced',
+    inAdvanced: true,
+    keywords: [
+      '超时', '响应超时', '模型超时', '模型等待超时', '工具超时', '工具执行超时', '长思考', '无活动', '无输出', '取消任务',
+      'chaoshi', 'xiangyingchaoshi', 'moxingchaoshi', 'gongjuchaoshi', 'cs', 'xycs', 'mxcs', 'gjcs',
+      'timeout', 'timeouts', 'modeltimeout', 'tooltimeout', 'model timeout', 'tool timeout', 'idle timeout', 'reasoning', 'slow model'
+    ]
+  },
+  {
     id: 'agent-env-vars',
     kind: 'field',
     titleBi: ['Agent 环境变量与代理（.env / HTTP_PROXY）', 'Agent Environment Variables & Proxy (.env)'],

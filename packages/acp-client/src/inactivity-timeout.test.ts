@@ -118,16 +118,27 @@ function createControlledAdapter(agentOverrides: Partial<AgentConfig & { reasoni
 }
 
 describe('resolveTurnTimeouts', () => {
-  it('relaxes default 600s model wait timeout based on reasoningEffort', () => {
+  it('relaxes default 600s model wait timeout based on reasoningEffort and reports timeout sources', () => {
     expect(resolveTurnTimeouts(600, { env: {} })).toMatchObject({
       idle: 600_000,
       modelWaitMs: 600_000,
       toolCall: 1_800_000,
-      toolExecutionMs: 1_800_000
+      toolExecutionMs: 1_800_000,
+      modelSource: 'default',
+      toolSource: 'default'
     });
-    expect(resolveTurnTimeouts(600, { reasoningEffort: 'medium', env: {} }).modelWaitMs).toBe(600_000);
-    expect(resolveTurnTimeouts(600, { reasoningEffort: 'high', env: {} }).modelWaitMs).toBe(750_000);
-    expect(resolveTurnTimeouts(600, { reasoningEffort: 'xhigh', env: {} }).modelWaitMs).toBe(900_000);
+    expect(resolveTurnTimeouts(600, { reasoningEffort: 'medium', env: {} })).toMatchObject({
+      modelWaitMs: 600_000,
+      modelSource: 'default'
+    });
+    expect(resolveTurnTimeouts(600, { reasoningEffort: 'high', env: {} })).toMatchObject({
+      modelWaitMs: 750_000,
+      modelSource: 'reasoning_effort'
+    });
+    expect(resolveTurnTimeouts(600, { reasoningEffort: 'xhigh', env: {} })).toMatchObject({
+      modelWaitMs: 900_000,
+      modelSource: 'reasoning_effort'
+    });
     expect(resolveTurnTimeouts(600, { reasoningEffort: 'MAX', env: {} }).modelWaitMs).toBe(900_000);
     expect(resolveTurnTimeouts(600, { reasoningEffort: 'ultra', env: {} }).modelWaitMs).toBe(900_000);
   });
@@ -135,22 +146,29 @@ describe('resolveTurnTimeouts', () => {
   it('preserves explicit unified timeout without scaling by reasoningEffort', () => {
     const custom = resolveTurnTimeouts(120, { reasoningEffort: 'xhigh', env: {} });
     expect(custom.modelWaitMs).toBe(120_000);
+    expect(custom.modelSource).toBe('agent');
     expect(custom.toolExecutionMs).toBe(1_800_000);
+    expect(custom.toolSource).toBe('default');
 
     const large = resolveTurnTimeouts(2_700, { reasoningEffort: 'high', env: {} });
     expect(large.modelWaitMs).toBe(2_700_000);
     expect(large.toolExecutionMs).toBe(2_700_000);
   });
 
-  it('supports explicit model/tool timeout overrides and environment variables', () => {
+  it('supports explicit model/tool timeout overrides and environment variables with agent > env > reasoningEffort precedence', () => {
     const explicit = resolveTurnTimeouts(600, {
       reasoningEffort: 'xhigh',
       modelTimeoutSeconds: 45,
       toolTimeoutSeconds: 120,
-      env: {}
+      env: {
+        [TURN_TIMEOUT_ENV_KEYS.modelTimeoutSeconds]: '999',
+        [TURN_TIMEOUT_ENV_KEYS.toolTimeoutSeconds]: '1999'
+      }
     });
     expect(explicit.modelWaitMs).toBe(45_000);
     expect(explicit.toolExecutionMs).toBe(120_000);
+    expect(explicit.modelSource).toBe('agent');
+    expect(explicit.toolSource).toBe('agent');
 
     const fromEnvMs = resolveTurnTimeouts(600, {
       reasoningEffort: 'xhigh',
@@ -161,6 +179,8 @@ describe('resolveTurnTimeouts', () => {
     });
     expect(fromEnvMs.modelWaitMs).toBe(30_000);
     expect(fromEnvMs.toolExecutionMs).toBe(90_000);
+    expect(fromEnvMs.modelSource).toBe('env');
+    expect(fromEnvMs.toolSource).toBe('env');
 
     const fromEnvSec = resolveTurnTimeouts(600, {
       env: {
@@ -170,6 +190,8 @@ describe('resolveTurnTimeouts', () => {
     });
     expect(fromEnvSec.modelWaitMs).toBe(50_000);
     expect(fromEnvSec.toolExecutionMs).toBe(240_000);
+    expect(fromEnvSec.modelSource).toBe('env');
+    expect(fromEnvSec.toolSource).toBe('env');
   });
 });
 
@@ -223,6 +245,15 @@ describe('TurnInactivityTracker', () => {
     expect(formatAgentIdleTimeoutMessage(600_000, 'model_streaming')).toBe(
       '模型输出中断，连续 600 秒无任何活动，已取消本轮任务'
     );
+    expect(formatAgentIdleTimeoutMessage(750_000, 'awaiting_first_model_response', undefined, [], 'reasoning_effort')).toBe(
+      '等待模型首次响应连续 750 秒无任何活动，已取消本轮任务（当前已按思考深度自动放宽，可在「设置 → AI 助手 → 响应与工具超时」中调大）'
+    );
+    expect(formatAgentIdleTimeoutMessage(1_200_000, 'awaiting_model_after_tool', 'Bash', [], 'agent')).toBe(
+      '工具已完成（Bash），等待模型响应连续 1200 秒无任何活动，已取消本轮任务（当前为自定义超时，可在「设置 → AI 助手 → 响应与工具超时」中调大）'
+    );
+    expect(formatAgentIdleTimeoutMessage(3_600_000, 'tool_running', 'Bash', ['Bash'], 'env')).toBe(
+      '工具执行中（Bash）连续 3600 秒无任何活动，已取消本轮任务（当前由环境变量覆写，可在「设置 → AI 助手 → 响应与工具超时」中单独调整）'
+    );
   });
 });
 
@@ -243,7 +274,9 @@ describe('AcpxAdapter phased inactivity timeouts with fake timers', () => {
 
     await vi.advanceTimersByTimeAsync(1);
     await rejection;
-    expect(cancelCalls).toEqual([{ reason: '等待模型首次响应连续 600 秒无任何活动，已取消本轮任务' }]);
+    expect(cancelCalls).toEqual([{
+      reason: '等待模型首次响应连续 600 秒无任何活动，已取消本轮任务（当前为默认超时，可在「设置 → AI 助手 → 响应与工具超时」中调大）'
+    }]);
     expect(vi.getTimerCount()).toBe(0);
   });
 
@@ -346,13 +379,31 @@ describe('AcpxAdapter phased inactivity timeouts with fake timers', () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
-  it('attaches phase metadata to AgentIdleTimeoutError', () => {
+  it('attaches phase and source metadata to AgentIdleTimeoutError and supports live updateTimeouts', async () => {
+    vi.useFakeTimers();
     const err = new AgentIdleTimeoutError(750_000, {
       phase: 'awaiting_model_after_tool',
-      toolName: 'Read'
+      toolName: 'Read',
+      source: 'reasoning_effort'
     });
     expect(err.phase).toBe('awaiting_model_after_tool');
     expect(err.toolName).toBe('Read');
-    expect(err.message).toBe('工具已完成（Read），等待模型响应连续 750 秒无任何活动，已取消本轮任务');
+    expect(err.source).toBe('reasoning_effort');
+    expect(err.message).toBe('工具已完成（Read），等待模型响应连续 750 秒无任何活动，已取消本轮任务（当前已按思考深度自动放宽，可在「设置 → AI 助手 → 响应与工具超时」中调大）');
+
+    const { adapter } = createControlledAdapter();
+    adapter.updateTimeouts({ timeout: 600, modelTimeout: 45, toolTimeout: 90 });
+    expect(adapter.agent.modelTimeout).toBe(45);
+    expect(adapter.agent.toolTimeout).toBe(90);
+
+    const sending = adapter.send('live updated timeout');
+    const rejection = expect(sending).rejects.toThrow('等待模型首次响应连续 45 秒无任何活动，已取消本轮任务（当前为自定义超时，可在「设置 → AI 助手 → 响应与工具超时」中调大）');
+    await vi.advanceTimersByTimeAsync(45_000);
+    await rejection;
+
+    adapter.updateTimeouts({ timeout: 600 });
+    expect(adapter.agent.modelTimeout).toBeUndefined();
+    expect(adapter.agent.toolTimeout).toBeUndefined();
+    expect(vi.getTimerCount()).toBe(0);
   });
 });

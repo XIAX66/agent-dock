@@ -532,4 +532,81 @@ describe('agent admin CRUD', () => {
     await rt.shutdown();
     repos.close();
   });
+
+  it('persists, clears, validates modelTimeout/toolTimeout, preserves on rescan, and syncs live drivers (Issue #193)', async () => {
+    const repos = createRepositories(':memory:');
+    const timeoutUpdates: Array<{ timeout: number; modelTimeout?: number; toolTimeout?: number }> = [];
+    const rt = new AgentDockRuntime(repos, {
+      probe: () => ({ protocol: 'acp', available: true, pause: false, resume: true }),
+      driverFactory: () => ({
+        start: async () => {},
+        send: async () => {},
+        interrupt: async () => {},
+        resume: async () => {},
+        stop: async () => {},
+        updateTimeouts: next => { timeoutUpdates.push(next); }
+      })
+    });
+
+    await rt.initialize([{ ...baseAgent, version: '1.0' }]);
+    const session = await rt.start({ agentId: 'claude' });
+    expect(session.agentId).toBe('claude');
+
+    // 1. 内置 Agent 保存自定义 modelTimeout / toolTimeout，并同步推送至在线驱动
+    const saved = await rt.updateAgent('claude', {
+      ...(await repos.agents.get('claude'))!,
+      modelTimeout: 1200,
+      toolTimeout: 3600
+    });
+    expect(saved.modelTimeout).toBe(1200);
+    expect(saved.toolTimeout).toBe(3600);
+    expect(timeoutUpdates).toEqual([{ timeout: 600, modelTimeout: 1200, toolTimeout: 3600 }]);
+
+    // 2. 重启 / 重扫内置 Agent 时保留用户超时覆写
+    const rescanned = mergeDiscoveredAgent(saved, { ...baseAgent, version: '2.0' });
+    expect(rescanned.modelTimeout).toBe(1200);
+    expect(rescanned.toolTimeout).toBe(3600);
+    expect(rescanned.version).toBe('2.0');
+
+    // 3. 支持通过 null 或省略清空超时覆写并恢复自动策略
+    const cleared = await rt.updateAgent('claude', {
+      ...saved,
+      modelTimeout: null,
+      toolTimeout: null
+    });
+    expect(cleared.modelTimeout).toBeUndefined();
+    expect(cleared.toolTimeout).toBeUndefined();
+    expect(timeoutUpdates.at(-1)).toEqual({ timeout: 600, modelTimeout: undefined, toolTimeout: undefined });
+
+    // 4. 非法下界 / 上界 / 非整数均返回 400 INVALID_AGENT_CONFIG
+    await expect(rt.updateAgent('claude', { ...cleared, modelTimeout: 10 })).rejects.toMatchObject({
+      code: 'INVALID_AGENT_CONFIG',
+      statusCode: 400
+    });
+    await expect(rt.updateAgent('claude', { ...cleared, toolTimeout: 100_000 })).rejects.toMatchObject({
+      code: 'INVALID_AGENT_CONFIG',
+      statusCode: 400
+    });
+    await expect(rt.updateAgent('claude', { ...cleared, modelTimeout: 600.5 })).rejects.toMatchObject({
+      code: 'INVALID_AGENT_CONFIG',
+      statusCode: 400
+    });
+
+    // 5. 自定义 Agent 创建时直接携带 modelTimeout / toolTimeout 并落库
+    const custom = await rt.createAgent({
+      id: 'slow-reasoner',
+      name: 'Slow Reasoner',
+      command: 'slow-cli',
+      modelTimeout: 1800,
+      toolTimeout: 7200
+    });
+    expect(custom.modelTimeout).toBe(1800);
+    expect(custom.toolTimeout).toBe(7200);
+    const reloaded = await repos.agents.get('slow-reasoner');
+    expect(reloaded?.modelTimeout).toBe(1800);
+    expect(reloaded?.toolTimeout).toBe(7200);
+
+    await rt.shutdown();
+    repos.close();
+  });
 });

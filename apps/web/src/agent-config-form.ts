@@ -1,11 +1,17 @@
 import {
+  AGENT_TIMEOUT_MAX_SECONDS,
+  AGENT_TIMEOUT_MIN_SECONDS,
+  DEFAULT_AGENT_MODEL_TIMEOUT_SECONDS,
+  DEFAULT_AGENT_TOOL_TIMEOUT_SECONDS,
   formatModelDisplayId,
   isSensitiveAgentEnvKey,
   isValidAgentEnvKey,
   isValidAgentExtraModelId,
+  isValidAgentTimeoutSeconds,
   mergeAgentEnv,
   normalizeAgentExtraModels,
   parseAgentExtraModelsInput,
+  parseAgentTimeoutEnvOverrides,
   resolveAdvertisedModelValue,
   resolveAgentEnvLayers
 } from '@agent-dock/agent-dock-shared';
@@ -13,9 +19,14 @@ import type { Agent } from './api';
 import { bi } from './i18n';
 
 export {
+  AGENT_TIMEOUT_MAX_SECONDS,
+  AGENT_TIMEOUT_MIN_SECONDS,
+  DEFAULT_AGENT_MODEL_TIMEOUT_SECONDS,
+  DEFAULT_AGENT_TOOL_TIMEOUT_SECONDS,
   isSensitiveAgentEnvKey,
   isValidAgentEnvKey,
   isValidAgentExtraModelId,
+  isValidAgentTimeoutSeconds,
   normalizeAgentExtraModels,
   parseAgentExtraModelsInput
 };
@@ -56,6 +67,26 @@ export interface AgentFormDraft {
   model?: string;
   envEntries?: EnvEntryDraft[];
   extraModels?: string[];
+  /** 等待模型响应超时输入文本（始终展示真实具体生效秒数，如 "600" / "1200"）。 */
+  modelTimeout?: string;
+  /** 是否显式覆写等待模型响应超时；false 时提交省略 modelTimeout，保留自动放宽与环境变量回退策略。 */
+  modelTimeoutCustom?: boolean;
+  /** 工具执行超时输入文本（始终展示真实具体生效秒数，如 "1800" / "3600"）。 */
+  toolTimeout?: string;
+  /** 是否显式覆写工具执行超时；false 时提交省略 toolTimeout，保留自动策略。 */
+  toolTimeoutCustom?: boolean;
+}
+
+export interface AgentTimeoutDefaults {
+  /** 未显式覆写时的默认等待模型响应超时（秒，已考虑 agent.timeout 与环境变量覆写）。 */
+  baseModelSeconds: number;
+  /** 未显式覆写时的默认工具执行超时（秒，已考虑环境变量覆写与不低于模型等待超时规则）。 */
+  baseToolSeconds: number;
+  /** 来自 Agent 自身 env 的环境变量覆写（如有）。 */
+  envModelSeconds?: number;
+  envToolSeconds?: number;
+  /** 未自定义时是否会自动按思考深度放宽（默认 600s 且无环境变量覆写）。 */
+  relaxesWithReasoningEffort: boolean;
 }
 
 export interface AgentModelAvailabilityState {
@@ -518,8 +549,90 @@ export function validateExtraModels(models: ReadonlyArray<string> = []): string 
   return undefined;
 }
 
+export function parseAgentTimeoutInput(raw?: string): number | undefined {
+  const trimmed = (raw ?? '').trim();
+  if (!trimmed || !/^\d+$/.test(trimmed)) return undefined;
+  const parsed = Number(trimmed);
+  if (!Number.isSafeInteger(parsed)) return undefined;
+  return parsed;
+}
+
+export function validateAgentTimeoutField(
+  raw: string | undefined,
+  custom: boolean | undefined,
+  kind: 'model' | 'tool'
+): string | undefined {
+  if (!custom) return undefined;
+  const trimmed = (raw ?? '').trim();
+  const labelZh = kind === 'model' ? '等待模型响应超时' : '工具执行超时';
+  const labelEn = kind === 'model' ? 'Model response timeout' : 'Tool execution timeout';
+  if (!trimmed) {
+    return bi(
+      `请填写${labelZh}（${AGENT_TIMEOUT_MIN_SECONDS}–${AGENT_TIMEOUT_MAX_SECONDS} 秒）`,
+      `Enter ${labelEn.toLowerCase()} (${AGENT_TIMEOUT_MIN_SECONDS}–${AGENT_TIMEOUT_MAX_SECONDS}s)`
+    );
+  }
+  const parsed = parseAgentTimeoutInput(trimmed);
+  if (parsed === undefined) {
+    return bi(
+      `${labelZh}需为整数秒（${AGENT_TIMEOUT_MIN_SECONDS}–${AGENT_TIMEOUT_MAX_SECONDS}）`,
+      `${labelEn} must be a whole number of seconds (${AGENT_TIMEOUT_MIN_SECONDS}–${AGENT_TIMEOUT_MAX_SECONDS})`
+    );
+  }
+  if (!isValidAgentTimeoutSeconds(parsed)) {
+    return bi(
+      `${labelZh}需在 ${AGENT_TIMEOUT_MIN_SECONDS}–${AGENT_TIMEOUT_MAX_SECONDS} 秒之间`,
+      `${labelEn} must be between ${AGENT_TIMEOUT_MIN_SECONDS} and ${AGENT_TIMEOUT_MAX_SECONDS} seconds`
+    );
+  }
+  return undefined;
+}
+
+/** 计算 Agent 未显式覆写超时时的真实生效基准值（秒）。 */
+export function resolveAgentTimeoutDefaults(
+  agent?: Pick<Agent, 'timeout' | 'builtin' | 'env' | 'defaultEnv' | 'userEnv'>,
+  envEntries?: EnvEntryDraft[],
+  currentModelSeconds?: number
+): AgentTimeoutDefaults {
+  const defaultEnv = agent?.builtin ? (agent.defaultEnv ?? {}) : {};
+  const userEnv = envEntries !== undefined
+    ? entriesToEnvRecord(envEntries)
+    : (agent ? resolveAgentEnvLayers(agent).userEnv : {});
+  const effectiveEnv = mergeAgentEnv(defaultEnv, userEnv);
+  const envOverrides = parseAgentTimeoutEnvOverrides(effectiveEnv);
+  const fallbackModel = agent && Number.isFinite(agent.timeout) && agent.timeout > 0
+    ? Math.round(agent.timeout)
+    : DEFAULT_AGENT_MODEL_TIMEOUT_SECONDS;
+  const baseModelSeconds = envOverrides.modelTimeoutSeconds ?? fallbackModel;
+  const effectiveModelForTool = currentModelSeconds !== undefined && Number.isFinite(currentModelSeconds) && currentModelSeconds > 0
+    ? currentModelSeconds
+    : baseModelSeconds;
+  const baseToolSeconds = envOverrides.toolTimeoutSeconds
+    ?? Math.max(effectiveModelForTool, DEFAULT_AGENT_TOOL_TIMEOUT_SECONDS);
+  const relaxesWithReasoningEffort = envOverrides.modelTimeoutSeconds === undefined
+    && fallbackModel === DEFAULT_AGENT_MODEL_TIMEOUT_SECONDS;
+  return {
+    baseModelSeconds,
+    baseToolSeconds,
+    ...(envOverrides.modelTimeoutSeconds !== undefined ? { envModelSeconds: envOverrides.modelTimeoutSeconds } : {}),
+    ...(envOverrides.toolTimeoutSeconds !== undefined ? { envToolSeconds: envOverrides.toolTimeoutSeconds } : {}),
+    relaxesWithReasoningEffort
+  };
+}
+
 export function agentToDraft(agent?: Agent): AgentFormDraft {
   const userEnv = agent ? resolveAgentEnvLayers(agent).userEnv : {};
+  const hasCustomModelTimeout = typeof agent?.modelTimeout === 'number'
+    && Number.isFinite(agent.modelTimeout)
+    && agent.modelTimeout > 0;
+  const hasCustomToolTimeout = typeof agent?.toolTimeout === 'number'
+    && Number.isFinite(agent.toolTimeout)
+    && agent.toolTimeout > 0;
+  const defaults = resolveAgentTimeoutDefaults(
+    agent,
+    undefined,
+    hasCustomModelTimeout ? Math.round(agent!.modelTimeout!) : undefined
+  );
   return {
     name: agent?.name ?? '',
     command: agent?.command ?? '',
@@ -527,7 +640,11 @@ export function agentToDraft(agent?: Agent): AgentFormDraft {
     cwd: agent?.cwd ?? '',
     model: agent?.model ?? '',
     envEntries: envRecordToEntries(userEnv),
-    extraModels: normalizeAgentExtraModels(agent?.extraModels)
+    extraModels: normalizeAgentExtraModels(agent?.extraModels),
+    modelTimeout: String(hasCustomModelTimeout ? Math.round(agent!.modelTimeout!) : defaults.baseModelSeconds),
+    modelTimeoutCustom: hasCustomModelTimeout,
+    toolTimeout: String(hasCustomToolTimeout ? Math.round(agent!.toolTimeout!) : defaults.baseToolSeconds),
+    toolTimeoutCustom: hasCustomToolTimeout
   };
 }
 
@@ -571,6 +688,14 @@ export function validateDraft(draft: AgentFormDraft, options: { builtin?: boolea
   if (modelError) {
     errors.push({ field: 'model', message: modelError });
   }
+  const modelTimeoutError = validateAgentTimeoutField(draft.modelTimeout, draft.modelTimeoutCustom, 'model');
+  if (modelTimeoutError) {
+    errors.push({ field: 'modelTimeout', message: modelTimeoutError });
+  }
+  const toolTimeoutError = validateAgentTimeoutField(draft.toolTimeout, draft.toolTimeoutCustom, 'tool');
+  if (toolTimeoutError) {
+    errors.push({ field: 'toolTimeout', message: toolTimeoutError });
+  }
   const envErrors = validateEnvEntries(draft.envEntries);
   if (envErrors.length) {
     errors.push({ field: 'envEntries', message: envErrors[0]!.message });
@@ -598,6 +723,8 @@ export function draftToPayload(draft: AgentFormDraft) {
   const env = entriesToEnvRecord(draft.envEntries);
   const hasEnv = Object.keys(env).length > 0;
   const extraModels = normalizeAgentExtraModels(draft.extraModels);
+  const modelTimeout = draft.modelTimeoutCustom ? parseAgentTimeoutInput(draft.modelTimeout) : undefined;
+  const toolTimeout = draft.toolTimeoutCustom ? parseAgentTimeoutInput(draft.toolTimeout) : undefined;
   return {
     name: draft.name.trim(),
     command: draft.command.trim(),
@@ -607,15 +734,17 @@ export function draftToPayload(draft: AgentFormDraft) {
     ...(draft.cwd.trim() ? { cwd: draft.cwd.trim() } : {}),
     ...(model ? { model } : {}),
     ...(hasEnv ? { env, userEnv: env } : {}),
-    ...(extraModels.length ? { extraModels } : {})
+    ...(extraModels.length ? { extraModels } : {}),
+    ...(modelTimeout !== undefined ? { modelTimeout } : {}),
+    ...(toolTimeout !== undefined ? { toolTimeout } : {})
   };
 }
 
 /**
  * 表单 → 更新已有 Agent（含内置与自定义）的 `PUT /api/agents/:id` 提交体。
  *
- * - 内置 Agent：完整保留扫描得到的命令、参数、协议、版本、超时与 defaultEnv，支持修改或清空默认 model、更新 userEnv/env 与 extraModels。
- * - 自定义 Agent：提交表单编辑后的名称、命令、参数、工作目录、默认 model、环境变量与额外模型，并保留已有执行引擎等扩展配置。
+ * - 内置 Agent：完整保留扫描得到的命令、参数、协议、版本、基础超时与 defaultEnv，支持修改或清空默认 model、modelTimeout/toolTimeout、更新 userEnv/env 与 extraModels。
+ * - 自定义 Agent：提交表单编辑后的名称、命令、参数、工作目录、默认 model、超时覆写、环境变量与额外模型，并保留已有执行引擎等扩展配置。
  */
 export function updateAgentPayload(selected: Agent, draft: AgentFormDraft) {
   const userEnv = entriesToEnvRecord(draft.envEntries);
@@ -625,20 +754,42 @@ export function updateAgentPayload(selected: Agent, draft: AgentFormDraft) {
   const nextExtraModels = draft.extraModels !== undefined
     ? normalizeAgentExtraModels(draft.extraModels)
     : normalizeAgentExtraModels(selected.extraModels);
+  const nextModelTimeout = draft.modelTimeoutCustom !== undefined
+    ? (draft.modelTimeoutCustom ? parseAgentTimeoutInput(draft.modelTimeout) : undefined)
+    : selected.modelTimeout;
+  const nextToolTimeout = draft.toolTimeoutCustom !== undefined
+    ? (draft.toolTimeoutCustom ? parseAgentTimeoutInput(draft.toolTimeout) : undefined)
+    : selected.toolTimeout;
   if (selected.builtin) {
     const defaultEnv = selected.defaultEnv ?? {};
-    const { extraModels: _oldExtraModels, model: _oldModel, ...restBuiltin } = selected;
+    const {
+      extraModels: _oldExtraModels,
+      model: _oldModel,
+      modelTimeout: _oldModelTimeout,
+      toolTimeout: _oldToolTimeout,
+      ...restBuiltin
+    } = selected;
     return {
       ...restBuiltin,
       ...(nextModel ? { model: nextModel } : {}),
       userEnv,
       env: mergeAgentEnv(defaultEnv, userEnv),
-      ...(nextExtraModels.length ? { extraModels: nextExtraModels } : {})
+      ...(nextExtraModels.length ? { extraModels: nextExtraModels } : {}),
+      ...(nextModelTimeout !== undefined ? { modelTimeout: nextModelTimeout } : {}),
+      ...(nextToolTimeout !== undefined ? { toolTimeout: nextToolTimeout } : {})
     };
   }
   const args = parseAgentArgs(draft.args);
   const cwd = draft.cwd.trim();
-  const { cwd: _oldCwd, defaultEnv: _oldDefaultEnv, extraModels: _oldExtraModels, model: _oldModel, ...rest } = selected;
+  const {
+    cwd: _oldCwd,
+    defaultEnv: _oldDefaultEnv,
+    extraModels: _oldExtraModels,
+    model: _oldModel,
+    modelTimeout: _oldModelTimeout,
+    toolTimeout: _oldToolTimeout,
+    ...rest
+  } = selected;
   return {
     ...rest,
     id: selected.id,
@@ -649,6 +800,8 @@ export function updateAgentPayload(selected: Agent, draft: AgentFormDraft) {
     ...(nextModel ? { model: nextModel } : {}),
     userEnv,
     env: userEnv,
-    ...(nextExtraModels.length ? { extraModels: nextExtraModels } : {})
+    ...(nextExtraModels.length ? { extraModels: nextExtraModels } : {}),
+    ...(nextModelTimeout !== undefined ? { modelTimeout: nextModelTimeout } : {}),
+    ...(nextToolTimeout !== undefined ? { toolTimeout: nextToolTimeout } : {})
   };
 }

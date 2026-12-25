@@ -22,6 +22,7 @@ export * from './cwd-routing.js';
 export * from './agent-env.js';
 export * from './agent-extra-models.js';
 export * from './agent-model-value.js';
+export * from './agent-timeouts.js';
 export * from './cache-hit-rate.js';
 export * from './nodes.js';
 export * from './system-openers.js';
@@ -33,6 +34,7 @@ import type { ProjectMetaPatch, ProjectSummaryRecord } from './project-summary.j
 import type { TaskRecoveryRepository } from './task-recovery.js';
 import { agentEnvRecordSchema } from './agent-env.js';
 import { agentExtraModelsSchema, agentModelSchema } from './agent-extra-models.js';
+import { agentModelTimeoutSchema, agentToolTimeoutSchema } from './agent-timeouts.js';
 import { executionEngines, type EngineCapabilities, type ExecutionEngineId, type SessionEngineMeta } from './execution-engine.js';
 import { tShared, type Locale } from './i18n/index.js';
 
@@ -147,9 +149,9 @@ export const agentConfigSchema = z.object({
   permissionMode: z.enum(permissionModes).default('full-trust'),
   timeout: z.number().positive().default(600),
   /** 可选：等待模型响应无输出超时（秒），未设置时继承 timeout 并按 reasoningEffort 适度放宽。 */
-  modelTimeout: z.number().positive().optional(),
+  modelTimeout: agentModelTimeoutSchema.optional(),
   /** 可选：工具执行中无活动超时（秒），未设置时默认 1800s（与 timeout 取较大值）。 */
-  toolTimeout: z.number().positive().optional(),
+  toolTimeout: agentToolTimeoutSchema.optional(),
   capabilities: z.object({ pause: z.boolean().default(false), resume: z.boolean().default(true) }).default({ pause: false, resume: true }),
   builtin: z.boolean().default(false),
   // 可选以保持既有 AgentConfig 字面量与行 JSON 兼容；读取方一律按 undefined === false 处理。

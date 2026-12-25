@@ -2,7 +2,23 @@ import { delimiter, dirname, extname, isAbsolute, join, resolve } from 'node:pat
 import { accessSync, constants, existsSync, statSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { createAcpRuntime, createAgentRegistry, createRuntimeStore, type AcpPermissionDecision, type AcpRuntime, type AcpRuntimeEvent, type AcpRuntimeHandle, type AcpRuntimeTurn, type AcpSessionStore } from 'acpx/runtime';
-import { AGENTDOCK_GROUP_TOOLS_ENV_KEYS, AGENTDOCK_RUNTIME_ENV_KEYS, formatModelDisplayId, isAgentStreamErrorText, resolveAdvertisedModelValue, sanitizeAgentTitle, type AgentConfig, type EventType, type PermissionMode, type ToolRiskPolicy } from '@agent-dock/agent-dock-shared';
+import {
+  AGENTDOCK_GROUP_TOOLS_ENV_KEYS,
+  AGENTDOCK_RUNTIME_ENV_KEYS,
+  AGENT_TIMEOUT_ENV_KEYS,
+  DEFAULT_AGENT_MODEL_TIMEOUT_HIGH_EFFORT_SECONDS,
+  DEFAULT_AGENT_MODEL_TIMEOUT_SECONDS,
+  DEFAULT_AGENT_MODEL_TIMEOUT_XHIGH_EFFORT_SECONDS,
+  DEFAULT_AGENT_TOOL_TIMEOUT_SECONDS,
+  formatModelDisplayId,
+  isAgentStreamErrorText,
+  resolveAdvertisedModelValue,
+  sanitizeAgentTitle,
+  type AgentConfig,
+  type EventType,
+  type PermissionMode,
+  type ToolRiskPolicy
+} from '@agent-dock/agent-dock-shared';
 import { testRegexWithTimeout } from './regex-timeout.js';
 import { readCodexThreadName } from './codex-thread-name.js';
 import { computeAgentRuntimeFingerprint } from './gateway-fingerprint.js';
@@ -371,21 +387,19 @@ type SessionAgentConfig = AgentConfig & { reasoningEffort?: string };
 
 // 默认模型等待无活动超时（600s）与工具执行中无活动超时（1800s）。
 // 工具执行期间 Agent 处于等待结果的状态，不应按普通模型等待超时误杀；30 分钟足以覆盖绝大多数长耗时工具。
-const DEFAULT_MODEL_IDLE_TIMEOUT_SECONDS = 600;
-const TOOL_CALL_IDLE_TIMEOUT_MS = 30 * 60 * 1_000;
+const DEFAULT_MODEL_IDLE_TIMEOUT_SECONDS = DEFAULT_AGENT_MODEL_TIMEOUT_SECONDS;
+const TOOL_CALL_IDLE_TIMEOUT_MS = DEFAULT_AGENT_TOOL_TIMEOUT_SECONDS * 1_000;
+const MAX_SAFE_TIMER_MS = 2_147_483_000;
 
-export const TURN_TIMEOUT_ENV_KEYS = {
-  modelIdleMs: 'AGENTDOCK_MODEL_IDLE_TIMEOUT_MS',
-  toolIdleMs: 'AGENTDOCK_TOOL_IDLE_TIMEOUT_MS',
-  modelTimeoutSeconds: 'AGENTDOCK_MODEL_TIMEOUT_SECONDS',
-  toolTimeoutSeconds: 'AGENTDOCK_TOOL_TIMEOUT_SECONDS'
-} as const;
+export const TURN_TIMEOUT_ENV_KEYS = AGENT_TIMEOUT_ENV_KEYS;
 
 export type TurnInactivityPhase =
   | 'awaiting_first_model_response'
   | 'model_streaming'
   | 'tool_running'
   | 'awaiting_model_after_tool';
+
+export type TurnTimeoutSource = 'agent' | 'env' | 'reasoning_effort' | 'default';
 
 export interface ResolveTurnTimeoutsOptions {
   reasoningEffort?: string;
@@ -401,6 +415,10 @@ export interface ResolvedTurnTimeouts {
   toolCall: number;
   modelWaitMs: number;
   toolExecutionMs: number;
+  /** 当前模型等待超时来源：Agent 自定义配置 / 环境变量覆写 / 按思考深度自动放宽 / 默认。 */
+  modelSource: TurnTimeoutSource;
+  /** 当前工具执行超时来源：Agent 自定义配置 / 环境变量覆写 / 默认。 */
+  toolSource: Exclude<TurnTimeoutSource, 'reasoning_effort'>;
 }
 
 function parsePositiveTimeoutMs(env: NodeJS.ProcessEnv, msKey: string, secondsKey: string): number | undefined {
@@ -420,31 +438,60 @@ function parsePositiveTimeoutMs(env: NodeJS.ProcessEnv, msKey: string, secondsKe
 function resolveEffortRelaxedModelSeconds(baseSeconds: number, reasoningEffort?: string): number {
   if (baseSeconds !== DEFAULT_MODEL_IDLE_TIMEOUT_SECONDS) return baseSeconds;
   const normalized = reasoningEffort?.trim().toLowerCase();
-  if (normalized === 'high') return 750;
-  if (normalized === 'xhigh' || normalized === 'max' || normalized === 'ultra') return 900;
+  if (normalized === 'high') return DEFAULT_AGENT_MODEL_TIMEOUT_HIGH_EFFORT_SECONDS;
+  if (normalized === 'xhigh' || normalized === 'max' || normalized === 'ultra') return DEFAULT_AGENT_MODEL_TIMEOUT_XHIGH_EFFORT_SECONDS;
   return baseSeconds;
 }
 
 /**
  * 计算本轮的两档无活动超时（毫秒）：
- * - modelWaitMs (idle)：等待模型响应无输出超时。未显式配置统一/模型超时且采用默认 600s 时，按 reasoningEffort 适度放宽（high→750s，xhigh/max/ultra→900s）。
- * - toolExecutionMs (toolCall)：存在未完成工具调用时的超时，默认取 max(modelWaitMs, 1800s)，支持显式配置/环境变量覆写。
+ * - modelWaitMs (idle)：等待模型响应无输出超时。优先级：agent.modelTimeout > 环境变量 > 思考深度放宽（默认 600s 下 high→750s，xhigh/max/ultra→900s）> agent.timeout。
+ * - toolExecutionMs (toolCall)：存在未完成工具调用时的超时，优先级：agent.toolTimeout > 环境变量 > max(modelWaitMs, 1800s)。
  */
 export function resolveTurnTimeouts(timeoutSeconds: number, options: ResolveTurnTimeoutsOptions = {}): ResolvedTurnTimeouts {
   const env = options.env ?? process.env;
   const baseSeconds = Math.max(0, timeoutSeconds);
   const envModelMs = parsePositiveTimeoutMs(env, TURN_TIMEOUT_ENV_KEYS.modelIdleMs, TURN_TIMEOUT_ENV_KEYS.modelTimeoutSeconds);
-  const explicitModelMs = options.modelTimeoutSeconds !== undefined && Number.isFinite(options.modelTimeoutSeconds) && options.modelTimeoutSeconds > 0
-    ? options.modelTimeoutSeconds * 1_000
-    : envModelMs;
-  const modelWaitMs = explicitModelMs ?? resolveEffortRelaxedModelSeconds(baseSeconds, options.reasoningEffort) * 1_000;
+  const hasExplicitModel = options.modelTimeoutSeconds !== undefined
+    && Number.isFinite(options.modelTimeoutSeconds)
+    && options.modelTimeoutSeconds > 0;
+  let modelWaitMs: number;
+  let modelSource: TurnTimeoutSource;
+  if (hasExplicitModel) {
+    modelWaitMs = options.modelTimeoutSeconds! * 1_000;
+    modelSource = 'agent';
+  } else if (envModelMs !== undefined) {
+    modelWaitMs = envModelMs;
+    modelSource = 'env';
+  } else {
+    const relaxedSeconds = resolveEffortRelaxedModelSeconds(baseSeconds, options.reasoningEffort);
+    modelWaitMs = relaxedSeconds * 1_000;
+    if (relaxedSeconds !== baseSeconds) {
+      modelSource = 'reasoning_effort';
+    } else if (baseSeconds !== DEFAULT_MODEL_IDLE_TIMEOUT_SECONDS) {
+      modelSource = 'agent';
+    } else {
+      modelSource = 'default';
+    }
+  }
 
   const envToolMs = parsePositiveTimeoutMs(env, TURN_TIMEOUT_ENV_KEYS.toolIdleMs, TURN_TIMEOUT_ENV_KEYS.toolTimeoutSeconds);
-  const explicitToolMs = options.toolTimeoutSeconds !== undefined && Number.isFinite(options.toolTimeoutSeconds) && options.toolTimeoutSeconds > 0
-    ? options.toolTimeoutSeconds * 1_000
-    : envToolMs;
-  const toolExecutionMs = explicitToolMs ?? Math.max(modelWaitMs, TOOL_CALL_IDLE_TIMEOUT_MS);
-  return { idle: modelWaitMs, toolCall: toolExecutionMs, modelWaitMs, toolExecutionMs };
+  const hasExplicitTool = options.toolTimeoutSeconds !== undefined
+    && Number.isFinite(options.toolTimeoutSeconds)
+    && options.toolTimeoutSeconds > 0;
+  let toolExecutionMs: number;
+  let toolSource: Exclude<TurnTimeoutSource, 'reasoning_effort'>;
+  if (hasExplicitTool) {
+    toolExecutionMs = options.toolTimeoutSeconds! * 1_000;
+    toolSource = 'agent';
+  } else if (envToolMs !== undefined) {
+    toolExecutionMs = envToolMs;
+    toolSource = 'env';
+  } else {
+    toolExecutionMs = Math.max(modelWaitMs, TOOL_CALL_IDLE_TIMEOUT_MS);
+    toolSource = 'default';
+  }
+  return { idle: modelWaitMs, toolCall: toolExecutionMs, modelWaitMs, toolExecutionMs, modelSource, toolSource };
 }
 
 function sanitizeToolLabel(name: string): string {
@@ -453,13 +500,23 @@ function sanitizeToolLabel(name: string): string {
   return collapsed.length > 60 ? `${collapsed.slice(0, 57)}...` : collapsed;
 }
 
+function formatTimeoutSourceGuidance(source?: TurnTimeoutSource): string {
+  if (!source) return '';
+  if (source === 'agent') return '（当前为自定义超时，可在「设置 → AI 助手 → 响应与工具超时」中调大）';
+  if (source === 'env') return '（当前由环境变量覆写，可在「设置 → AI 助手 → 响应与工具超时」中单独调整）';
+  if (source === 'reasoning_effort') return '（当前已按思考深度自动放宽，可在「设置 → AI 助手 → 响应与工具超时」中调大）';
+  return '（当前为默认超时，可在「设置 → AI 助手 → 响应与工具超时」中调大）';
+}
+
 export function formatAgentIdleTimeoutMessage(
   timeoutMs: number,
   phase: TurnInactivityPhase = 'awaiting_first_model_response',
   toolName?: string,
-  activeTools: string[] = []
+  activeTools: string[] = [],
+  source?: TurnTimeoutSource
 ): string {
   const seconds = Math.ceil(timeoutMs / 1_000);
+  const guidance = formatTimeoutSourceGuidance(source);
   if (phase === 'tool_running') {
     const names = [...new Set(activeTools.map(sanitizeToolLabel).filter(Boolean))];
     if (names.length === 0 && toolName) {
@@ -471,23 +528,24 @@ export function formatAgentIdleTimeoutMessage(
       : names.length <= 3
         ? `（${names.join('、')}）`
         : `（${names.slice(0, 3).join('、')} 等 ${names.length} 个工具）`;
-    return `工具执行中${label}连续 ${seconds} 秒无任何活动，已取消本轮任务`;
+    return `工具执行中${label}连续 ${seconds} 秒无任何活动，已取消本轮任务${guidance}`;
   }
   if (phase === 'awaiting_model_after_tool') {
     const sanitized = toolName ? sanitizeToolLabel(toolName) : '';
     const label = sanitized ? `（${sanitized}）` : '';
-    return `工具已完成${label}，等待模型响应连续 ${seconds} 秒无任何活动，已取消本轮任务`;
+    return `工具已完成${label}，等待模型响应连续 ${seconds} 秒无任何活动，已取消本轮任务${guidance}`;
   }
   if (phase === 'model_streaming') {
-    return `模型输出中断，连续 ${seconds} 秒无任何活动，已取消本轮任务`;
+    return `模型输出中断，连续 ${seconds} 秒无任何活动，已取消本轮任务${guidance}`;
   }
-  return `等待模型首次响应连续 ${seconds} 秒无任何活动，已取消本轮任务`;
+  return `等待模型首次响应连续 ${seconds} 秒无任何活动，已取消本轮任务${guidance}`;
 }
 
 export class AgentIdleTimeoutError extends Error {
   readonly phase: TurnInactivityPhase;
   readonly toolName?: string;
   readonly activeTools: string[];
+  readonly source?: TurnTimeoutSource;
 
   constructor(
     readonly timeoutMs: number,
@@ -495,14 +553,16 @@ export class AgentIdleTimeoutError extends Error {
       phase?: TurnInactivityPhase;
       toolName?: string;
       activeTools?: string[];
+      source?: TurnTimeoutSource;
     }
   ) {
     const phase = options?.phase ?? 'awaiting_first_model_response';
-    super(formatAgentIdleTimeoutMessage(timeoutMs, phase, options?.toolName, options?.activeTools));
+    super(formatAgentIdleTimeoutMessage(timeoutMs, phase, options?.toolName, options?.activeTools, options?.source));
     this.name = 'AgentIdleTimeoutError';
     this.phase = phase;
     this.toolName = options?.toolName;
     this.activeTools = options?.activeTools ?? [];
+    this.source = options?.source;
   }
 }
 
@@ -581,10 +641,12 @@ export class TurnInactivityTracker {
 
   createTimeoutError(timeouts: ResolvedTurnTimeouts): AgentIdleTimeoutError {
     const timeoutMs = this.resolveTimeoutMs(timeouts);
+    const source = this._phase === 'tool_running' ? timeouts.toolSource : timeouts.modelSource;
     return new AgentIdleTimeoutError(timeoutMs, {
       phase: this._phase,
       toolName: this.currentToolName,
-      activeTools: this.activeToolNames
+      activeTools: this.activeToolNames,
+      source
     });
   }
 }
@@ -1966,7 +2028,7 @@ export class AcpxAdapter {
       const iterator = turn.events[Symbol.asyncIterator]();
       while (true) {
         let timer: NodeJS.Timeout | undefined;
-        const effectiveTimeout = inactivity.resolveTimeoutMs(timeouts);
+        const effectiveTimeout = Math.min(inactivity.resolveTimeoutMs(timeouts), MAX_SAFE_TIMER_MS);
         const idle = new Promise<never>((_resolve, reject) => {
           timer = setTimeout(() => reject(inactivity.createTimeoutError(timeouts)), effectiveTimeout);
         });
@@ -2031,6 +2093,13 @@ export class AcpxAdapter {
         throw error;
       }
     }
+  }
+  updateTimeouts(timeouts: { timeout: number; modelTimeout?: number; toolTimeout?: number }): void {
+    this.agent.timeout = timeouts.timeout;
+    if (timeouts.modelTimeout !== undefined) this.agent.modelTimeout = timeouts.modelTimeout;
+    else delete this.agent.modelTimeout;
+    if (timeouts.toolTimeout !== undefined) this.agent.toolTimeout = timeouts.toolTimeout;
+    else delete this.agent.toolTimeout;
   }
   async interrupt() { if (this.turn) await this.turn.cancel({ reason: 'AgentDock interrupt' }); else if (this.handle) await this.runtime.cancel({ handle: this.handle, reason: 'AgentDock interrupt' }); }
   async resume() { await this.start(); }

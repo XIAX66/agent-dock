@@ -160,6 +160,10 @@ describe('site-wide config form UX governance guards', () => {
     const agentSrc = readWebSrc('AgentConfigDialog.tsx');
     expect(agentSrc).not.toContain('fieldId="agent-system-prompt"');
     expect(agentSrc).toContain('fieldId="agent-basic-info"');
+    expect(agentSrc).toContain('groupId="agent-timeouts-advanced"');
+    expect(agentSrc).toContain("fieldId: 'agent-model-timeout'");
+    expect(agentSrc).toContain("fieldId: 'agent-tool-timeout'");
+    expect(agentSrc).toContain('setTimeoutsAdvOpen(true)');
   });
 
   it('exposes required JWT credential field outside collapsed advanced section in LarkConfigPanel', () => {
