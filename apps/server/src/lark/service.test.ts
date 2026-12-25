@@ -1008,4 +1008,65 @@ describe('Lark card service', () => {
     });
     expect(String(fetcher.mock.calls[1]?.[0])).toBe('https://open.larksuite.com/open-apis/im/v1/messages?receive_id_type=chat_id');
   });
+
+  it('resolves direct ou_* open_ids without scanning groups and reports mixed matched/missing/ambiguous entries without failing the whole batch (#190)', async () => {
+    // 1. 纯 ou_* 名单完全不发起任何群聊或群成员 OpenAPI 请求
+    const noScanFetcher = vi.fn();
+    const directOnlyService = createLarkCardService({ LARK_APP_ID: 'cli_test', LARK_APP_SECRET: 'secret_test' }, noScanFetcher as typeof fetch);
+    const directRes = await directOnlyService.resolveChatUsersByNamesDetailed(['ou_direct_1', 'ou_direct_2']);
+    expect(noScanFetcher).not.toHaveBeenCalled();
+    expect(directRes.resolved).toEqual([
+      { openId: 'ou_direct_1', name: 'ou_direct_1' },
+      { openId: 'ou_direct_2', name: 'ou_direct_2' }
+    ]);
+    expect(directRes.entries.every(entry => entry.status === 'direct_open_id')).toBe(true);
+
+    // 2. 混合名单：有效姓名 + 直填 open_id + 误填邮箱前缀 + 重名 + 非法邮箱
+    const fetcher = vi.fn()
+      .mockResolvedValueOnce(response({ code: 0, tenant_access_token: 'token', expire: 7200 }))
+      .mockResolvedValueOnce(response({ code: 0, data: { items: [{ chat_id: 'oc_dev', name: '研发群', external: false }, { chat_id: 'oc_ops', name: '运维群', external: false }], has_more: false } }))
+      .mockResolvedValueOnce(response({ code: 0, data: { users: [{ member_id: 'ou_zs', open_id: 'ou_zs', name: '张三' }, { member_id: 'ou_zw1', open_id: 'ou_zw1', name: '张伟' }], has_more: false } }))
+      .mockResolvedValueOnce(response({ code: 0, data: { users: [{ member_id: 'ou_zw2', open_id: 'ou_zw2', name: '张伟' }, { member_id: 'ou_direct_1', open_id: 'ou_direct_1', name: '林同学' }], has_more: false } }));
+    const service = createLarkCardService({ LARK_APP_ID: 'cli_test', LARK_APP_SECRET: 'secret_test' }, fetcher as typeof fetch);
+    const detailed = await service.resolveChatUsersByNamesDetailed(['张三', 'ou_direct_1', 'alice.smith', '张伟', 'bad@example.com']);
+    expect(detailed.scannedChats).toBe(2);
+    expect(detailed.scannedMembers).toBe(4);
+    expect(detailed.resolved).toEqual([
+      { openId: 'ou_zs', name: '张三' },
+      { openId: 'ou_direct_1', name: '林同学' }
+    ]);
+    expect(detailed.missing).toEqual(['alice.smith']);
+    expect(detailed.ambiguous).toEqual([
+      {
+        name: '张伟',
+        candidates: [
+          { openId: 'ou_zw1', name: '张伟', chatNames: ['研发群'] },
+          { openId: 'ou_zw2', name: '张伟', chatNames: ['运维群'] }
+        ]
+      }
+    ]);
+    expect(detailed.entries.map(e => ({ input: e.input, status: e.status }))).toEqual([
+      { input: '张三', status: 'matched' },
+      { input: 'ou_direct_1', status: 'direct_open_id' },
+      { input: 'alice.smith', status: 'not_found' },
+      { input: '张伟', status: 'ambiguous' },
+      { input: 'bad@example.com', status: 'invalid' }
+    ]);
+  });
+
+  it('searches visible group members with chat names for allowlist picker and disambiguation (#190)', async () => {
+    const fetcher = vi.fn()
+      .mockResolvedValueOnce(response({ code: 0, tenant_access_token: 'token', expire: 7200 }))
+      .mockResolvedValueOnce(response({ code: 0, data: { items: [{ chat_id: 'oc_dev', name: '研发群', external: false }, { chat_id: 'oc_ops', name: '运维群', external: false }], has_more: false } }))
+      .mockResolvedValueOnce(response({ code: 0, data: { users: [{ member_id: 'ou_zw1', open_id: 'ou_zw1', name: '张伟' }], has_more: false } }))
+      .mockResolvedValueOnce(response({ code: 0, data: { users: [{ member_id: 'ou_zw2', open_id: 'ou_zw2', name: '张伟' }, { member_id: 'ou_alice', open_id: 'ou_alice', name: 'Alice' }], has_more: false } }));
+    const service = createLarkCardService({ LARK_APP_ID: 'cli_test', LARK_APP_SECRET: 'secret_test' }, fetcher as typeof fetch);
+    const searchRes = await service.searchVisibleChatMembers({ query: '张伟' });
+    expect(searchRes.scannedChats).toBe(2);
+    expect(searchRes.scannedMembers).toBe(3);
+    expect(searchRes.users).toEqual([
+      { openId: 'ou_zw1', name: '张伟', memberType: 'user', chatNames: ['研发群'] },
+      { openId: 'ou_zw2', name: '张伟', memberType: 'user', chatNames: ['运维群'] }
+    ]);
+  });
 });

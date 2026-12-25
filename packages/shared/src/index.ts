@@ -5,6 +5,7 @@ export * from './turn-outcome.js';
 export * from './chat-name.js';
 export * from './session-title.js';
 export * from './lark-reaction-emoji.js';
+export * from './lark-allowlist.js';
 export * from './fractional-index.js';
 export * from './boards.js';
 export * from './ask-user-question.js';

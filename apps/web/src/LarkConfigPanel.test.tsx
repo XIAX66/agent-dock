@@ -929,5 +929,14 @@ describe('LarkConfigPanel profile sync UI', () => {
     expect(step2ErrBlock).toContain('!peerBotsAllowed && !allowedBotNames.length');
     expect(src).toContain("onClick={() => focusInvalidField({ fieldId: 'lark-workspace' })}");
     expect(src).not.toContain('setStep(1); setAccessOpen(true);');
+
+    // #190: allowlist editor supports ou_ open_id, inline format validation & focusInvalidField wiring across user/bot/high-risk lists
+    expect(src).toContain('<LarkAllowlistEditor');
+    expect(step2ErrBlock).toContain('!allowedUsersValidation.valid');
+    expect(step2ErrBlock).toContain('!allowedBotsValidation.valid');
+    expect(step2ErrBlock).toContain('!highRiskUsersValidation.valid');
+    expect(src).toContain("focusInvalidField({ fieldId: 'lark-allowed-users-input' })");
+    expect(src).toContain("focusInvalidField({ fieldId: 'lark-allowed-bots-input' })");
+    expect(src).toContain("focusInvalidField({ fieldId: 'lark-high-risk-users' })");
   });
 });

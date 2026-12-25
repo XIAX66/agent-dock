@@ -1,4 +1,4 @@
-import { isLarkOperatorAllowed, resolveLarkAccessConfig } from './access-config.js';
+import { formatLarkAllowlistFailureMessage, isLarkOperatorAllowed, resolveLarkAccessConfig } from './access-config.js';
 import {
   createClientAssertionProvider,
   larkCredentialFingerprint,
@@ -6438,7 +6438,10 @@ export class LarkMessageCoordinator {
 
     if (!backfillByAdmin) {
       try {
-        config = await resolveLarkAccessConfig(config, this.service, botSender ? 'bot' : 'user', this.configRepository);
+        config = await resolveLarkAccessConfig(config, this.service, botSender ? 'bot' : 'user', this.configRepository, {
+          ...(event.senderOpenId ? { actorOpenId: event.senderOpenId } : {}),
+          log: this.log
+        });
         task.config = config;
       } catch (error) {
         const configChanged = error instanceof LarkServiceError && error.code === 'LARK_ACCESS_CONFIG_CHANGED';
@@ -6480,7 +6483,8 @@ export class LarkMessageCoordinator {
         } else {
           task.state = 'failed'; task.retryable = false; task.startedAt = Date.now();
           task.failureReason = error instanceof Error ? error.message : String(error);
-          const card = await deliverTaskFailure(this.service, event, config, { state: 'failed', retryable: false, sourceBadge: larkSourceBadge(), ...mentionOpt(), taskId: task.id, taskName: '白名单身份解析失败', markdown: `**暂时无法验证白名单身份。**\n\n${error instanceof Error ? error.message : String(error)}\n\n请确认机器人与名单中的成员在同一群中，且具备读取群成员权限；修正后重新发送消息。`, ...(config.webBaseUrl ? { webBaseUrl: config.webBaseUrl } : {}), ...replyDeliveryOpt }, this.log);
+          const failureCopy = formatLarkAllowlistFailureMessage(error, config.appId);
+          const card = await deliverTaskFailure(this.service, event, config, { state: 'failed', retryable: false, sourceBadge: larkSourceBadge(), ...mentionOpt(), taskId: task.id, taskName: failureCopy.title, markdown: failureCopy.markdown, ...(config.webBaseUrl ? { webBaseUrl: config.webBaseUrl } : {}), ...replyDeliveryOpt }, this.log);
           if (card.messageId) task.cardMessageId = card.messageId;
           if (reactionId && !config.quietReply) await this.service.deleteReaction(event.messageId, reactionId).catch(() => undefined);
           return;

@@ -971,7 +971,7 @@ const RAW_SETTINGS_SEARCH_ITEMS: readonly RawSettingsSearchItem[] = [
     category: 'lark',
     step: 2,
     fieldAnchor: 'lark-allowed-users',
-    keywords: ['白名单', '权限', '谁能对话', '允许用户', '互聊机器人', 'peer bot', 'baimingdan', 'yunxuyonghu', 'huliao', 'bmd', 'allowlist', 'whitelist', 'allowedUsers', 'allowedBots', 'peerBotsAllowed']
+    keywords: ['白名单', '权限', '谁能对话', '允许用户', '互聊机器人', 'peer bot', 'open_id', 'ou_', '成员ID', 'baimingdan', 'yunxuyonghu', 'huliao', 'bmd', 'allowlist', 'whitelist', 'allowedUsers', 'allowedBots', 'peerBotsAllowed']
   },
   {
     id: 'lark-bot-display-sync',

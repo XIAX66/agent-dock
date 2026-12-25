@@ -437,6 +437,111 @@ describe('HTTP API boundary', () => {
     expect(cleared.json().bots[0].webBaseUrl).toBeUndefined();
   });
 
+  it('validates allowlist formats on save, promotes direct ou_* open_ids, and exposes pre-check & visible member picker APIs (#190)', async () => {
+    const repos = createRepositories(':memory:'); repositories.push(repos);
+    const fetcher = vi.fn(async (url: string | URL | Request) => {
+      const target = String(url);
+      if (target.includes('/auth/v3/tenant_access_token')) {
+        return new Response(JSON.stringify({ code: 0, tenant_access_token: 'tok', expire: 7200 }), { status: 200 });
+      }
+      if (target.includes('/open-apis/im/v1/chats?')) {
+        return new Response(JSON.stringify({ code: 0, data: { items: [{ chat_id: 'oc_dev', name: '研发群', external: false }, { chat_id: 'oc_ops', name: '运维群', external: false }], has_more: false } }), { status: 200 });
+      }
+      if (target.includes('/chats/oc_dev/members/list')) {
+        return new Response(JSON.stringify({ code: 0, data: { users: [{ member_id: 'ou_zs', open_id: 'ou_zs', name: '张三' }, { member_id: 'ou_zw1', open_id: 'ou_zw1', name: '张伟' }], has_more: false } }), { status: 200 });
+      }
+      if (target.includes('/chats/oc_ops/members/list')) {
+        return new Response(JSON.stringify({ code: 0, data: { users: [{ member_id: 'ou_zw2', open_id: 'ou_zw2', name: '张伟' }], has_more: false } }), { status: 200 });
+      }
+      return new Response(JSON.stringify({ code: 0, bot: { app_name: '白名单测试机器人', open_id: 'ou_bot' } }), { status: 200 });
+    });
+    const app = await buildApp({} as any, { lark: { env: {}, config: repos.config, fetcher: fetcher as typeof fetch, listener: listenerPool() } }); apps.push(app);
+
+    // 1. 明显非法格式（邮箱）在保存阶段立即返回 400
+    const badEmail = await app.inject({
+      method: 'PUT',
+      url: '/api/lark/config',
+      payload: { appId: 'cli_allowlist', appSecret: 'secret', allowedUserNames: ['张三', 'alice@company.com'] }
+    });
+    expect(badEmail.statusCode).toBe(400);
+    expect(badEmail.json()).toMatchObject({ error: { code: 'INVALID_LARK_ALLOWLIST_ENTRY' } });
+
+    // 2. 直填 ou_* 立即落盘到 allowedUsers，姓名留在 allowedUserNames
+    const saved = await app.inject({
+      method: 'PUT',
+      url: '/api/lark/config',
+      payload: { appId: 'cli_allowlist', appSecret: 'secret', allowedUserNames: ['ou_direct_1', '张三'] }
+    });
+    expect(saved.statusCode).toBe(200);
+    expect(saved.json().bots[0]).toMatchObject({
+      allowedUsers: [{ openId: 'ou_direct_1', name: 'ou_direct_1' }],
+      allowedUserNames: ['张三']
+    });
+
+    // 3. POST /api/lark/allowlist/validate 逐条回报状态及重名候选
+    const validated = await app.inject({
+      method: 'POST',
+      url: '/api/lark/allowlist/validate',
+      payload: { appId: 'cli_allowlist', entries: ['张三', 'ou_direct_1', 'alice.smith', '张伟', 'bad@example.com'] }
+    });
+    expect(validated.statusCode).toBe(200);
+    expect(validated.json()).toMatchObject({
+      ok: true,
+      scannedChats: 2,
+      scannedMembers: 3,
+      entries: [
+        { input: '张三', status: 'matched', user: { openId: 'ou_zs', name: '张三' }, chatNames: ['研发群'] },
+        { input: 'ou_direct_1', status: 'direct_open_id', user: { openId: 'ou_direct_1', name: 'ou_direct_1' } },
+        { input: 'alice.smith', status: 'not_found' },
+        {
+          input: '张伟',
+          status: 'ambiguous',
+          candidates: [
+            { openId: 'ou_zw1', name: '张伟', chatNames: ['研发群'] },
+            { openId: 'ou_zw2', name: '张伟', chatNames: ['运维群'] }
+          ]
+        },
+        { input: 'bad@example.com', status: 'invalid' }
+      ]
+    });
+
+    // 4. GET /api/lark/member-search?mode=contains 返回可见群成员及所属群
+    const picker = await app.inject({
+      method: 'GET',
+      url: '/api/lark/member-search?appId=cli_allowlist&mode=contains&q=%E5%BC%A0'
+    });
+    expect(picker.statusCode).toBe(200);
+    expect(picker.json()).toMatchObject({
+      scannedChats: 2,
+      scannedMembers: 3,
+      users: [
+        { openId: 'ou_zs', name: '张三', chatNames: ['研发群'] },
+        { openId: 'ou_zw1', name: '张伟', chatNames: ['研发群'] },
+        { openId: 'ou_zw2', name: '张伟', chatNames: ['运维群'] }
+      ]
+    });
+
+    // 5. 缺少 OpenAPI 权限时返回 isPermissionError=true 与权限直达链接
+    const permFetcher = vi.fn(async (url: string | URL | Request) => {
+      if (String(url).includes('/auth/v3/tenant_access_token')) {
+        return new Response(JSON.stringify({ code: 0, tenant_access_token: 'tok', expire: 7200 }), { status: 200 });
+      }
+      return new Response(JSON.stringify({ code: 99991672, msg: 'Access denied. One of the following scopes is required: im:chat:read' }), { status: 403 });
+    });
+    const permApp = await buildApp({} as any, { lark: { env: {}, config: repos.config, fetcher: permFetcher as typeof fetch, listener: listenerPool() } }); apps.push(permApp);
+    const permRes = await permApp.inject({
+      method: 'POST',
+      url: '/api/lark/allowlist/validate',
+      payload: { appId: 'cli_allowlist', entries: ['张三'] }
+    });
+    expect(permRes.statusCode).toBe(200);
+    expect(permRes.json()).toMatchObject({
+      ok: false,
+      isPermissionError: true,
+      permissionUrl: 'https://open.larkoffice.com/app/cli_allowlist/auth'
+    });
+  });
+
   it('starts and stops the optional Lark listener from persisted config', async () => {
     const repos = createRepositories(':memory:'); repositories.push(repos);
     await repos.agents.save({ id: 'codex', name: 'Codex', command: 'codex', args: [], protocol: 'acp', cwd: '/tmp', env: {}, permissionMode: 'ask', timeout: 600, capabilities: { pause: false, resume: true }, builtin: true });

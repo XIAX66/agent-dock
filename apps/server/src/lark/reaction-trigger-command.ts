@@ -1,5 +1,6 @@
 import {
   findLarkReactionEmoji,
+  isValidLarkOpenId,
   MAX_LARK_REACTION_TRIGGER_EMOJIS,
   normalizeLarkReactionEmoji,
   type ConfigRepository
@@ -192,7 +193,7 @@ export async function verifyLarkReactionTriggerAdmin(input: {
   config: StoredLarkConfig;
   operatorOpenId?: string;
   botSender?: boolean;
-  service?: Partial<Pick<LarkCardService, 'getAppOwner' | 'getUserEmails' | 'resolveChatUsersByNames'>>;
+  service?: Partial<Pick<LarkCardService, 'getAppOwner' | 'getUserEmails' | 'resolveChatUsersByNames' | 'resolveChatUsersByNamesDetailed'>>;
   resolveAppOwnerOpenId?: () => Promise<string | undefined>;
   repository?: ConfigRepository;
   log?: { warn(details: unknown, message?: string): void };
@@ -216,22 +217,31 @@ export async function verifyLarkReactionTriggerAdmin(input: {
   if (effectiveConfig.highRiskAllowedUsers?.some(user => user.openId === cleanOperator)) {
     return { ok: true, role: 'high_risk_admin', operatorOpenId: cleanOperator };
   }
+  if (effectiveConfig.highRiskAllowedUserNames?.some(entry => isValidLarkOpenId(entry) && entry.trim() === cleanOperator)) {
+    return { ok: true, role: 'high_risk_admin', operatorOpenId: cleanOperator };
+  }
   if (
     effectiveConfig.highRiskAllowedUserNames?.length
-    && input.service?.resolveChatUsersByNames
+    && (input.service?.resolveChatUsersByNames || input.service?.resolveChatUsersByNamesDetailed)
   ) {
     try {
-      if (effectiveConfig.gateEnabled && input.repository?.compareAndSet) {
+      if (effectiveConfig.gateEnabled && input.repository?.compareAndSet && input.service?.resolveChatUsersByNames) {
         effectiveConfig = await resolveLarkAccessConfig(
           effectiveConfig,
-          input.service as Pick<LarkCardService, 'resolveChatUsersByNames'>,
+          input.service as Pick<LarkCardService, 'resolveChatUsersByNames'> & Partial<Pick<LarkCardService, 'resolveChatUsersByNamesDetailed'>>,
           'user',
-          input.repository
+          input.repository,
+          { actorOpenId: cleanOperator, ...(input.log ? { log: input.log } : {}) }
         );
         if (effectiveConfig.highRiskAllowedUsers?.some(user => user.openId === cleanOperator)) {
           return { ok: true, role: 'high_risk_admin', operatorOpenId: cleanOperator };
         }
-      } else {
+      } else if (input.service?.resolveChatUsersByNamesDetailed) {
+        const detail = await input.service.resolveChatUsersByNamesDetailed(effectiveConfig.highRiskAllowedUserNames);
+        if (detail.resolved.some(user => user.openId === cleanOperator)) {
+          return { ok: true, role: 'high_risk_admin', operatorOpenId: cleanOperator };
+        }
+      } else if (input.service?.resolveChatUsersByNames) {
         const resolved = await input.service.resolveChatUsersByNames(effectiveConfig.highRiskAllowedUserNames);
         if (resolved.some(user => user.openId === cleanOperator)) {
           return { ok: true, role: 'high_risk_admin', operatorOpenId: cleanOperator };
@@ -591,7 +601,7 @@ export async function executeLarkReactionTriggerCommand(input: {
   botSender?: boolean;
   repository?: ConfigRepository;
   legacyAvatarConfig?: LegacyAvatarReactionConfigLike | null;
-  service?: Partial<Pick<LarkCardService, 'getAppOwner' | 'getUserEmails' | 'resolveChatUsersByNames'>>;
+  service?: Partial<Pick<LarkCardService, 'getAppOwner' | 'getUserEmails' | 'resolveChatUsersByNames' | 'resolveChatUsersByNamesDetailed'>>;
   resolveAppOwnerOpenId?: () => Promise<string | undefined>;
   log?: { info(details: unknown, message?: string): void; warn(details: unknown, message?: string): void };
 }): Promise<ExecuteReactionTriggerCommandResult> {
@@ -845,7 +855,7 @@ export async function handleLarkReactionTriggerCardAction(input: {
   chatId?: string;
   repository?: ConfigRepository;
   legacyAvatarConfig?: LegacyAvatarReactionConfigLike | null;
-  service?: Partial<Pick<LarkCardService, 'getAppOwner' | 'getUserEmails' | 'resolveChatUsersByNames'>>;
+  service?: Partial<Pick<LarkCardService, 'getAppOwner' | 'getUserEmails' | 'resolveChatUsersByNames' | 'resolveChatUsersByNamesDetailed'>>;
   resolveAppOwnerOpenId?: () => Promise<string | undefined>;
   log?: { info(details: unknown, message?: string): void; warn(details: unknown, message?: string): void };
 }): Promise<HandleReactionTriggerCardActionResult | undefined> {
