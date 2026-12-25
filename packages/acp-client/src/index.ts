@@ -382,6 +382,12 @@ export interface AcpxAdapterOptions {
   controlTimeoutMs?: number;
   /** 当 Agent 配置中的 env 发生显式编辑（含删除旧网关变量）时，覆盖持久化记录里的 session_options.env。 */
   replaceSessionEnv?: boolean;
+  /**
+   * send() 遇到持久化 ACP 会话丢失/不兼容时是否在驱动内部静默重建并直接重放原 prompt。
+   * 默认为 true（供独立使用 AcpxAdapter 时自愈）；由 AgentDockRuntime 托管时设为 false，
+   * 交由上层 runTask() 统一执行带历史上下文摘要（context bridge）与副作用守卫的重建重试（#198）。
+   */
+  recoverMissingSessionOnSend?: boolean;
 }
 type SessionAgentConfig = AgentConfig & { reasoningEffort?: string };
 
@@ -2078,7 +2084,7 @@ export class AcpxAdapter {
           await this.recoverUnadvertisedModel(error);
           continue;
         }
-        if (!recoveredMissingSession && this.isSessionLoadIncompatibleError(error)) {
+        if (this.options.recoverMissingSessionOnSend !== false && !recoveredMissingSession && this.isSessionLoadIncompatibleError(error)) {
           recoveredMissingSession = true;
           this.sessionRebuiltOnLastStart = true;
           this.resumeSessionDisabled = true;
@@ -2118,8 +2124,11 @@ export class AcpxAdapter {
     this.handle = undefined;
     this.cachedConfigOptions = undefined;
     this.steeringSupported = undefined;
-    if (handle) await this.runtime.close({ handle, reason: 'AgentDock stop' });
-    if (options.discardSession) await this.resetPersistentState();
+    try {
+      if (handle) await this.runtime.close({ handle, reason: 'AgentDock stop' });
+    } finally {
+      if (options.discardSession) await this.resetPersistentState().catch(() => undefined);
+    }
   }
   async resolvePermission(id: string, approved: boolean) { const resolve = this.pendingPermissions.get(id); if (!resolve) return false; this.pendingPermissions.delete(id); this.activeTiming?.onPermissionResolved(id, Date.now()); resolve({ outcome: approved ? 'allow_once' : 'reject_once' }); return true; }
   private async applyExtractedEffortOnLiveHandle(extractedEffort: string | undefined): Promise<string | undefined> {

@@ -297,6 +297,27 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
     await second.stop();
   });
 
+  it('propagates missing persistent session errors from send() when recoverMissingSessionOnSend is false (#198)', async () => {
+    const cwd = await mkdtemp(join(tmpdir(), 'agentdock-stale-session-delegate-')); dirs.push(cwd);
+    const fixture = resolve(process.cwd(), 'tests/fixtures/mock-acp-agent.mjs');
+    const config = { id: 'mock', name: 'Mock', command: process.execPath, args: [fixture], protocol: 'acp' as const, cwd, env: { mock_acp_reject_unknown_load: '1' }, permissionMode: 'deny-all' as const, timeout: 10, capabilities: { pause: false, resume: true }, builtin: false };
+    const first = new AcpxAdapter(config, { sessionKey: 'delegated-stale-session', onEvent() {} });
+    await first.start(); await first.stop();
+    const second = new AcpxAdapter(config, {
+      sessionKey: 'delegated-stale-session',
+      recoverMissingSessionOnSend: false,
+      onEvent() {}
+    });
+    try {
+      await expect(second.start()).resolves.toBeUndefined();
+      await expect(second.send('after stale session')).rejects.toThrow(/resource not found|could not be resumed/i);
+      // 未在 send() 内静默重建，不得把 sessionRebuiltOnLastStart 残留到下一轮。
+      expect(second.consumeSessionRebuilt()).toBe(false);
+    } finally {
+      await second.stop({ discardSession: true });
+    }
+  });
+
   // 线上事故：配置里存了 Agent 不支持的模型（"auto_model/alwaysday1"，实际只有 "alwaysday1"），
   // acpx 直接拒绝建会话 → 整个 Session 起不来。而模型列表本身要靠这个 Agent 才能查，
   // 用户被锁死在「改不了配置」里。一个写错的模型配置不该让机器人彻底不可用。
