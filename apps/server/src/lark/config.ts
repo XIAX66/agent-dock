@@ -1,16 +1,22 @@
 import { randomUUID } from 'node:crypto';
 import {
+  classifyLarkAllowlistEntry,
   DEFAULT_LARK_ACK_REACTION_EMOJI,
   DEFAULT_LARK_SUPERAGENT_CONFIG,
   defaultLarkGroupToolsAllowSend,
   defaultLarkGroupToolsEnabled,
   defaultLarkMentionOnProgressCard,
   defaultLarkTraceLimit,
+  formatLarkAllowlistInvalidReason,
+  isValidLarkOpenId,
+  normalizeLarkAllowlistEntryKey,
+  normalizeLarkAllowlistNameKey,
   normalizeLarkReactionEmoji,
   normalizeLarkSuperagentConfig,
   validateHighRiskPattern,
   type AgentRepository,
   type ConfigRepository,
+  type LarkAllowlistTarget,
   type LarkSuperagentConfig,
   type LarkSuperagentConfigInput,
   type StartupFlagSource,
@@ -491,9 +497,22 @@ export const defaultHighRiskPattern = String.raw`(?:^|[\s;&|])(?:sudo|rm|shred|d
 const normalizeNames = (value: unknown): string[] => {
   if (value === undefined) return [];
   if (!Array.isArray(value) || value.some(name => typeof name !== 'string')) throw new LarkServiceError('INVALID_LARK_NAMES', '白名单姓名必须为字符串数组', 400);
-  const names = [...new Map(value.map(name => name.trim()).filter(Boolean).map(name => [name.normalize('NFKC').toLocaleLowerCase(), name])).values()];
-  if (names.length > 50) throw new LarkServiceError('LARK_TOO_MANY_USER_NAMES', '一次最多配置 50 个姓名', 400);
+  const names = [...new Map(value.map(name => name.trim()).filter(Boolean).map(name => [normalizeLarkAllowlistEntryKey(name), name])).values()];
+  if (names.length > 50) throw new LarkServiceError('LARK_TOO_MANY_USER_NAMES', '一次最多配置 50 个白名单成员', 400);
   return names;
+};
+
+const normalizeStoredNames = (value: unknown): string[] => {
+  if (!Array.isArray(value)) return [];
+  const entries = new Map<string, string>();
+  for (const item of value) {
+    if (typeof item !== 'string') continue;
+    const trimmed = item.trim();
+    if (!trimmed) continue;
+    const key = normalizeLarkAllowlistEntryKey(trimmed);
+    if (!entries.has(key)) entries.set(key, trimmed);
+  }
+  return [...entries.values()];
 };
 
 const normalizeEmails = (value: unknown) => [...new Set((Array.isArray(value) ? value : [])
@@ -510,7 +529,7 @@ const normalizeAllowedUsers = (value: unknown): LarkAllowedUser[] => {
   for (const item of Array.isArray(value) ? value : []) {
     if (!item || typeof item !== 'object') continue;
     const openId = String((item as Partial<LarkAllowedUser>).openId ?? '').trim();
-    if (!openId.startsWith('ou_')) continue;
+    if (!isValidLarkOpenId(openId)) continue;
     const name = String((item as Partial<LarkAllowedUser>).name ?? '').trim() || openId;
     users.set(openId, { openId, name });
   }
@@ -598,13 +617,13 @@ function normalizeStoredConfig(parsed: Partial<StoredLarkConfig>): StoredLarkCon
       ? { reactionTriggerMigratedAt: parsed.reactionTriggerMigratedAt.trim() }
       : {}),
     allowedUsers: normalizeAllowedUsers(parsed.allowedUsers),
-    allowedUserNames: normalizeNames(parsed.allowedUserNames),
+    allowedUserNames: normalizeStoredNames(parsed.allowedUserNames),
     allowedEmails: normalizeEmails(parsed.allowedEmails),
     allowedBots: normalizeAllowedUsers(parsed.allowedBots),
-    allowedBotNames: normalizeNames(parsed.allowedBotNames),
+    allowedBotNames: normalizeStoredNames(parsed.allowedBotNames),
     peerBotsAllowed: parsed.peerBotsAllowed !== false,
     highRiskAllowedUsers: normalizeAllowedUsers(parsed.highRiskAllowedUsers),
-    highRiskAllowedUserNames: normalizeNames(parsed.highRiskAllowedUserNames),
+    highRiskAllowedUserNames: normalizeStoredNames(parsed.highRiskAllowedUserNames),
     highRiskAllowedEmails: normalizeEmails(parsed.highRiskAllowedEmails),
     highRiskPattern: parsed.highRiskPattern?.trim() || defaultHighRiskPattern,
     gateEnabled,
@@ -887,17 +906,89 @@ export const publicLarkConfigs = (
   };
 };
 
-/** 未修改的已绑定姓名保留 open_id；新姓名延后解析，空数组显式清除限制。 */
-function updateAllowlist(inputUsers: LarkAllowedUser[] | undefined, inputNames: string[] | undefined, currentUsers: LarkAllowedUser[] = [], currentNames: string[] = [], preserveBinding = true) {
-  if (inputNames === undefined) return inputUsers === undefined
-    ? { users: currentUsers, names: currentNames }
-    : { users: normalizeAllowedUsers(inputUsers), names: [] };
-  const names = normalizeNames(inputNames);
-  const key = (name: string) => name.trim().normalize('NFKC').toLocaleLowerCase();
-  if (preserveBinding && !currentNames.length && names.length > 0 && names.length === currentUsers.length && currentUsers.every(user => names.some(name => key(name) === key(user.name)))) {
-    return { users: currentUsers, names: [] };
+/**
+ * 更新白名单（支持飞书显示姓名与 `ou_` 开头 `open_id` 混填，并支持显式传入已选定的 `LarkAllowedUser[]`）：
+ * - 格式非法条目（如含 `@` 的邮箱、`on_`/`oc_`/`cli_` 错误前缀、残缺 `ou_`）在配置保存期直接拦截；
+ * - 合法 `ou_*` 直填条目直接落盘至 `users`，跳过运行时扫群，彻底解决重名与纯私聊场景；
+ * - 未修改的已绑定姓名保留原 `open_id`；新姓名延后解析；空数组显式清除限制。
+ */
+function updateAllowlist(
+  inputUsers: LarkAllowedUser[] | undefined,
+  inputNames: string[] | undefined,
+  currentUsers: LarkAllowedUser[] = [],
+  currentNames: string[] = [],
+  preserveBinding = true,
+  target: LarkAllowlistTarget = 'user'
+) {
+  if (inputNames === undefined) {
+    if (inputUsers === undefined) return { users: currentUsers, names: currentNames };
+    const normalizedUsers = normalizeAllowedUsers(inputUsers);
+    if (normalizedUsers.length > 50) throw new LarkServiceError('LARK_TOO_MANY_USER_NAMES', '一次最多配置 50 个白名单成员', 400);
+    return { users: normalizedUsers, names: [] };
   }
-  return { users: [], names };
+
+  const rawEntries = normalizeNames(inputNames);
+  const usersMap = new Map<string, LarkAllowedUser>();
+  const pendingNamesMap = new Map<string, string>();
+
+  if (inputUsers !== undefined) {
+    for (const user of normalizeAllowedUsers(inputUsers)) {
+      usersMap.set(user.openId, user);
+    }
+  }
+
+  const currentByOpenId = new Map<string, LarkAllowedUser>();
+  const currentByNameKey = new Map<string, LarkAllowedUser[]>();
+  if (preserveBinding) {
+    for (const user of currentUsers) {
+      currentByOpenId.set(user.openId, user);
+      const nameKey = normalizeLarkAllowlistNameKey(user.name);
+      if (nameKey) {
+        const list = currentByNameKey.get(nameKey);
+        if (list) list.push(user);
+        else currentByNameKey.set(nameKey, [user]);
+      }
+    }
+  }
+
+  for (const entry of rawEntries) {
+    const classified = classifyLarkAllowlistEntry(entry);
+    if (classified.kind === 'invalid') {
+      throw new LarkServiceError(
+        'INVALID_LARK_ALLOWLIST_ENTRY',
+        formatLarkAllowlistInvalidReason(entry, classified.invalidReason ?? 'empty', 'zh-CN', target),
+        400,
+        { entry, reason: classified.invalidReason }
+      );
+    }
+    if (classified.kind === 'open_id') {
+      if (!usersMap.has(classified.normalized)) {
+        const preserved = currentByOpenId.get(classified.normalized);
+        usersMap.set(classified.normalized, {
+          openId: classified.normalized,
+          name: preserved?.name || classified.normalized
+        });
+      }
+      continue;
+    }
+    const nameKey = normalizeLarkAllowlistNameKey(classified.normalized);
+    if (preserveBinding) {
+      const currentMatches = currentByNameKey.get(nameKey) ?? [];
+      if (currentMatches.length === 1) {
+        const only = currentMatches[0]!;
+        if (!usersMap.has(only.openId)) usersMap.set(only.openId, only);
+        continue;
+      }
+    }
+    if (!pendingNamesMap.has(nameKey)) {
+      pendingNamesMap.set(nameKey, classified.normalized);
+    }
+  }
+
+  if (usersMap.size + pendingNamesMap.size > 50) {
+    throw new LarkServiceError('LARK_TOO_MANY_USER_NAMES', '一次最多配置 50 个白名单成员', 400);
+  }
+  return { users: [...usersMap.values()], names: [...pendingNamesMap.values()] };
 }
 
 export async function saveLarkConfig(repository: ConfigRepository | undefined, agents: AgentRepository | undefined, input: SaveLarkConfigInput): Promise<StoredLarkConfig[]> {
@@ -999,11 +1090,11 @@ async function saveLarkConfigAttempt(repository: ConfigRepository | undefined, a
   const defaultReasoningEffort = input.defaultReasoningEffort === undefined ? current?.defaultReasoningEffort : input.defaultReasoningEffort.trim() || undefined;
   const preInjectPrompt = input.preInjectPrompt === undefined ? current?.preInjectPrompt ?? '' : input.preInjectPrompt.trim();
   const identityUnchanged = current?.appId === appId;
-  const { users: allowedUsers, names: allowedUserNames } = updateAllowlist(input.allowedUsers, input.allowedUserNames, current?.allowedUsers, current?.allowedUserNames, identityUnchanged);
+  const { users: allowedUsers, names: allowedUserNames } = updateAllowlist(input.allowedUsers, input.allowedUserNames, current?.allowedUsers, current?.allowedUserNames, identityUnchanged, 'user');
   const allowedEmails = input.allowedEmails === undefined ? current?.allowedEmails ?? [] : normalizeEmails(input.allowedEmails);
-  const { users: allowedBots, names: allowedBotNames } = updateAllowlist(input.allowedBots, input.allowedBotNames, current?.allowedBots, current?.allowedBotNames, identityUnchanged);
+  const { users: allowedBots, names: allowedBotNames } = updateAllowlist(input.allowedBots, input.allowedBotNames, current?.allowedBots, current?.allowedBotNames, identityUnchanged, 'bot');
   const peerBotsAllowed = input.peerBotsAllowed === undefined ? current?.peerBotsAllowed ?? true : input.peerBotsAllowed;
-  const { users: highRiskAllowedUsers, names: highRiskAllowedUserNames } = updateAllowlist(input.highRiskAllowedUsers, input.highRiskAllowedUserNames, current?.highRiskAllowedUsers, current?.highRiskAllowedUserNames, identityUnchanged);
+  const { users: highRiskAllowedUsers, names: highRiskAllowedUserNames } = updateAllowlist(input.highRiskAllowedUsers, input.highRiskAllowedUserNames, current?.highRiskAllowedUsers, current?.highRiskAllowedUserNames, identityUnchanged, 'user');
   const highRiskAllowedEmails = input.highRiskAllowedEmails === undefined ? current?.highRiskAllowedEmails ?? [] : normalizeEmails(input.highRiskAllowedEmails);
   const highRiskPattern = input.highRiskPattern === undefined ? current?.highRiskPattern ?? defaultHighRiskPattern : input.highRiskPattern.trim() || defaultHighRiskPattern;
   const gateEnabled = input.gateEnabled ?? current?.gateEnabled ?? false;

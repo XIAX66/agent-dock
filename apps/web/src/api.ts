@@ -472,6 +472,41 @@ export type UsageQuotaParams = {
 export type AgentModelsResult = { models: AgentModel[]; defaultModel?: string; reasoningEfforts: AgentModel[]; defaultReasoningEffort?: string; source?: 'acp' | 'cli' | 'agent'; warning?: string };
 export type SkillReference = { name: string; description: string; path: string; source: 'workspace' | 'user' };
 export type LarkAllowedUser = { openId: string; name: string };
+export type LarkAllowlistCandidate = { openId: string; name: string; chatNames: string[] };
+export type LarkAllowlistValidateEntryStatus = 'matched' | 'direct_open_id' | 'not_found' | 'ambiguous' | 'invalid';
+export type LarkAllowlistValidateEntry = {
+  input: string;
+  status: LarkAllowlistValidateEntryStatus;
+  user?: LarkAllowedUser;
+  chatNames?: string[];
+  candidates?: LarkAllowlistCandidate[];
+  reason?: string;
+};
+export type LarkAllowlistValidateResult =
+  | {
+      ok: true;
+      scannedChats: number;
+      scannedMembers: number;
+      truncatedChats: string[];
+      entries: LarkAllowlistValidateEntry[];
+    }
+  | {
+      ok: false;
+      errorCode?: string;
+      error: string;
+      isPermissionError?: boolean;
+      permissionUrl?: string;
+    };
+export type LarkVisibleMemberSearchResult = {
+  users: Array<{ openId: string; name: string; chatNames: string[] }>;
+  scannedChats?: number;
+  scannedMembers?: number;
+  truncatedChats?: string[];
+  error?: string;
+  errorCode?: string;
+  isPermissionError?: boolean;
+  permissionUrl?: string;
+};
 export type LarkTurnSyncSources = { supervision: boolean; web: boolean; schedule: boolean; maintenance: boolean };
 export type LarkTurnSyncConfig = { enabled: boolean; sources: LarkTurnSyncSources; filterSilentSchedule: boolean };
 export type LarkTurnSyncConfigInput = { enabled?: boolean; sources?: Partial<LarkTurnSyncSources>; filterSilentSchedule?: boolean };
@@ -2709,6 +2744,17 @@ export const api = {
   larkUserProfiles: (appId: string, openIds: string[]) => json<{ users: { openId: string; name: string; avatarUrl?: string }[] }>(`/api/lark/user-profiles?appId=${encodeURIComponent(appId)}&openIds=${encodeURIComponent(openIds.join(','))}`),
   larkAppOwner: (appId: string) => json<{ owner: { openId: string; name: string; ownerType?: string; avatarUrl?: string } | null }>(`/api/lark/app-owner?appId=${encodeURIComponent(appId)}`),
   larkMemberSearch: (appId: string, q: string) => json<{ users: { openId: string; name: string }[]; error?: string }>(`/api/lark/member-search?appId=${encodeURIComponent(appId)}&q=${encodeURIComponent(q)}`),
+  larkVisibleMembers: (appId: string, options: { q?: string; memberType?: 'user' | 'bot' } = {}) => {
+    const params = new URLSearchParams({ appId, mode: 'contains', memberType: options.memberType ?? 'user' });
+    if (options.q?.trim()) params.set('q', options.q.trim());
+    return json<LarkVisibleMemberSearchResult>(`/api/lark/member-search?${params.toString()}`);
+  },
+  larkAllowlistValidate: (body: { appId: string; entries: string[]; memberType?: 'user' | 'bot' }) =>
+    json<LarkAllowlistValidateResult>('/api/lark/allowlist/validate', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(body)
+    }),
   larkChatMembers: (appId: string, chatId: string) => json<{ users: { openId: string; name: string }[] }>(`/api/lark/chat-members?appId=${encodeURIComponent(appId)}&chatId=${encodeURIComponent(chatId)}`),
   sessionHandover: (id: string) => json<SessionHandoverResponse>(buildSessionApiUrl(id, '/handover')),
   handoverSession: (id: string, body: { appId: string; name?: string; memberOpenIds?: string[]; syncBotProfile?: boolean; turnSync?: LarkTurnSyncConfigInput }) => json<{ sessionId: string; appId: string; chatId: string; name: string; url: string; turnSync?: LarkTurnSyncConfig; effectiveTurnSync?: LarkTurnSyncConfig; kitten?: HandoverKitten | null; botProfile?: HandoverBotProfile | null }>(buildSessionApiUrl(id, '/handover'), { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }),

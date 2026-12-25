@@ -16,14 +16,17 @@ export interface FocusInvalidFieldOptions {
   flashMs?: number;
 }
 
-const FOCUSABLE_SELECTOR = [
+const PRIMARY_FOCUSABLE_SELECTOR = [
   'input:not([disabled]):not([type="hidden"])',
   'textarea:not([disabled])',
   'select:not([disabled])',
   '[contenteditable="true"]',
-  '[role="combobox"]:not([aria-disabled="true"])',
-  'button:not([disabled])'
+  '[role="combobox"]:not([aria-disabled="true"])'
 ].join(', ');
+
+const FALLBACK_FOCUSABLE_SELECTOR = 'button:not([disabled])';
+
+const FOCUSABLE_SELECTOR = `${PRIMARY_FOCUSABLE_SELECTOR}, ${FALLBACK_FOCUSABLE_SELECTOR}`;
 
 const flashTimers = new WeakMap<Element, ReturnType<typeof setTimeout>>();
 
@@ -59,7 +62,8 @@ export function findFocusableInContainer(container: HTMLElement): HTMLElement | 
   if (container.matches(FOCUSABLE_SELECTOR)) {
     return container;
   }
-  return container.querySelector<HTMLElement>(FOCUSABLE_SELECTOR);
+  return container.querySelector<HTMLElement>(PRIMARY_FOCUSABLE_SELECTOR)
+    ?? container.querySelector<HTMLElement>(FALLBACK_FOCUSABLE_SELECTOR);
 }
 
 /**

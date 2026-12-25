@@ -1,4 +1,4 @@
-import { KeyboardEvent, lazy, Suspense, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   AlertTriangle,
@@ -26,8 +26,8 @@ import {
   Zap
 } from 'lucide-react';
 import { Input, InputNumber, Switch } from 'antd';
-import { defaultLarkTraceLimit, formatLarkListeningDisabledCopy, formatModelDisplayId, validateHighRiskPattern } from '@agent-dock/agent-dock-shared';
-import { api, type Agent, type LarkAssertionProviderType, type LarkAuthMode, type LarkBotConfig, type LarkGroupMainReplyMode, type LarkGroupSessionScope, type LarkJwtAlgorithm, type LarkMainRouteFallback, type LarkQueuedSteerMode, type LarkReactionConfirmationConfig, type LarkSessionRoute, type LarkSuperagentConfig, type LarkTurnSyncConfig } from './api';
+import { defaultLarkTraceLimit, formatLarkListeningDisabledCopy, formatModelDisplayId, validateHighRiskPattern, validateLarkAllowlistEntries } from '@agent-dock/agent-dock-shared';
+import { api, type Agent, type LarkAllowedUser, type LarkAssertionProviderType, type LarkAuthMode, type LarkBotConfig, type LarkGroupMainReplyMode, type LarkGroupSessionScope, type LarkJwtAlgorithm, type LarkMainRouteFallback, type LarkQueuedSteerMode, type LarkReactionConfirmationConfig, type LarkSessionRoute, type LarkSuperagentConfig, type LarkTurnSyncConfig } from './api';
 import { BotAvatar } from './AgentIcon';
 import { AiFieldHeader, AiTextAssistControl, useAiFlash } from './AiTextAssist';
 import { CompactSelect } from './CompactSelect';
@@ -48,6 +48,8 @@ import { WebBaseUrlInput } from './WebBaseUrlInput';
 import { useBi, useLocale } from './i18n';
 import { LarkReactionTriggerPanel } from './LarkReactionTriggerPanel';
 import { LarkListenerPipelinePanel } from './LarkListenerPipelinePanel';
+import { LarkAllowlistEditor } from './LarkAllowlistEditor';
+import { buildLarkAllowlistSavePayload, hydrateLarkAllowlistField, serializeAllowlistBindings } from './lark-allowlist-form';
 import {
   SettingsDirtyGuardContext,
   useSettingsDeepLink,
@@ -66,8 +68,6 @@ import {
 
 import { InlineErrorBoundary } from './error-boundary';
 const PromptEditor = lazy(() => import('./PromptEditor'));
-
-const parseMemberNames = (value: string) => [...new Set(value.split(/[\n,，]/).map(item => item.trim()).filter(Boolean))];
 
 /**
  * Guard profile-sync form state updates against tab-switch races: if the user
@@ -103,30 +103,6 @@ function RowSegmented({ options, value, onChange, ariaLabel }: { options: Array<
 function AgentSelect({ agents, value, disabled, size = 'default', popupWidth, onChange }: { agents: Agent[]; value: string; disabled?: boolean; size?: 'default' | 'sm'; popupWidth?: number | false; onChange(value: string): void }) {
   const L = useBi();
   return <CompactSelect size={size} popupWidth={popupWidth} options={agents.map(agent => ({ value: agent.id, label: agent.name, meta: agent.version, agentId: agent.id }))} value={value} placeholder={L("选择 Agent", "Select Agent")} disabledText={L("未扫描到可用 Agent", "No available Agents detected")} disabled={disabled} onChange={onChange}/>;
-}
-
-function MemberNameTagInput({ value, placeholder, onChange }: { value: string[]; placeholder: string; onChange(value: string[]): void }) {
-  const L = useBi();
-  const [draft, setDraft] = useState('');
-  const inputRef = useRef<HTMLInputElement>(null);
-  const commit = (raw = draft) => {
-    const additions = parseMemberNames(raw);
-    if (additions.length) onChange([...new Set([...value, ...additions])]);
-    setDraft('');
-  };
-  const remove = (name: string) => onChange(value.filter(item => item !== name));
-  const onKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
-    if (event.nativeEvent.isComposing) return;
-    if (event.key === 'Enter' || event.key === ',' || event.key === '，') { event.preventDefault(); commit(); }
-    else if (event.key === 'Backspace' && !draft && value.length) remove(value[value.length - 1]!);
-  };
-  return <div role="group" aria-label={L("成员真实姓名", "Member full name")} onClick={() => inputRef.current?.focus()} className="mt-2 flex min-h-12 cursor-text flex-wrap items-center gap-x-2 gap-y-2 rounded-xl border border-zinc-300 bg-zinc-50/70 p-2 ui-field-within focus-within:bg-white sm:min-h-11 sm:rounded-lg">
-    {value.map(item => <span key={item} title={item} className="flex min-h-[36px] max-w-full items-center rounded-lg border border-zinc-200 bg-white pl-3 pr-1 text-[13px] font-medium text-zinc-700 shadow-[0_1px_1px_rgba(24,24,27,.04)] sm:min-h-0 sm:h-7 sm:rounded-md sm:pl-2.5 sm:text-[12px]">
-      <span className="min-w-0 truncate">{item}</span>
-      <button type="button" aria-label={L(`移除 ${item}`, `Remove ${item}`)} onPointerDown={event => event.preventDefault()} onClick={() => remove(item)} className="ml-1.5 grid h-8 w-8 shrink-0 place-items-center rounded-md text-zinc-400 transition-colors hover:bg-zinc-100 hover:text-zinc-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-zinc-300 sm:h-5 sm:w-5 sm:rounded"><X size={13} className="sm:h-[11px] sm:w-[11px]"/></button>
-    </span>)}
-    <input ref={inputRef} aria-label={L("输入成员真实姓名", "Enter member full name")} value={draft} onChange={event => setDraft(event.target.value)} onKeyDown={onKeyDown} onBlur={() => commit()} onPaste={event => { const text = event.clipboardData.getData('text'); if (/[\n,，]/.test(text)) { event.preventDefault(); commit(`${draft}\n${text}`); } }} placeholder={value.length ? L("继续添加成员…", "Add another member…") : placeholder} className="min-h-[38px] min-w-36 flex-[1_0_9rem] border-0 bg-transparent px-1 text-[16px] text-zinc-800 outline-none placeholder:text-zinc-400 sm:min-h-0 sm:h-7 sm:text-[12px]"/>
-  </div>;
 }
 
 const STEP2_DISCLOSURE_GROUPS = new Set([
@@ -290,7 +266,9 @@ export function LarkConfigPanel({ agents, onClose, onOpenRegexTriggers, embedded
   const updateAuthForm = (patch: Partial<LarkAuthFormState>) => setAuthForm(prev => ({ ...prev, ...patch }));
   const [restrictUsers, setRestrictUsers] = useState(false);
   const [allowedUserNames, setAllowedUserNames] = useState<string[]>([]);
+  const [allowedUserBindings, setAllowedUserBindings] = useState<Record<string, LarkAllowedUser>>({});
   const [allowedBotNames, setAllowedBotNames] = useState<string[]>([]);
+  const [allowedBotBindings, setAllowedBotBindings] = useState<Record<string, LarkAllowedUser>>({});
   const [peerBotsAllowed, setPeerBotsAllowed] = useState<boolean>(DEFAULT_NEW_LARK_BOT_FORM.peerBotsAllowed);
   const [defaultAgentId, setDefaultAgentId] = useState('');
   const [defaultModel, setDefaultModel] = useState('');
@@ -303,6 +281,7 @@ export function LarkConfigPanel({ agents, onClose, onOpenRegexTriggers, embedded
   const [sessionRoute, setSessionRoute] = useState<LarkSessionRoute>(DEFAULT_NEW_LARK_BOT_FORM.sessionRoute);
   const [mainRouteFallback, setMainRouteFallback] = useState<LarkMainRouteFallback>(DEFAULT_NEW_LARK_BOT_FORM.mainRouteFallback);
   const [highRiskAllowedUserNames, setHighRiskAllowedUserNames] = useState<string[]>([]);
+  const [highRiskAllowedUserBindings, setHighRiskAllowedUserBindings] = useState<Record<string, LarkAllowedUser>>({});
   const [highRiskPattern, setHighRiskPattern] = useState('');
   const [gateEnabled, setGateEnabled] = useState<boolean>(DEFAULT_NEW_LARK_BOT_FORM.gateEnabled);
   const [hardGateEnabled, setHardGateEnabled] = useState(false);
@@ -342,6 +321,18 @@ export function LarkConfigPanel({ agents, onClose, onOpenRegexTriggers, embedded
   const agentSelectionSaved = Boolean(current?.setupComplete && current.defaultAgentId === defaultAgentId);
   const defaultAgentLocked = Boolean(hardGateEnabled || current?.hardGateEnabled);
   const highRiskPatternValidation = useMemo(() => validateHighRiskPattern(highRiskPattern), [highRiskPattern]);
+  const allowedUsersValidation = useMemo(
+    () => validateLarkAllowlistEntries(allowedUserNames, { locale, target: 'user' }),
+    [allowedUserNames, locale]
+  );
+  const allowedBotsValidation = useMemo(
+    () => validateLarkAllowlistEntries(allowedBotNames, { locale, target: 'bot' }),
+    [allowedBotNames, locale]
+  );
+  const highRiskUsersValidation = useMemo(
+    () => validateLarkAllowlistEntries(highRiskAllowedUserNames, { locale, target: 'user' }),
+    [highRiskAllowedUserNames, locale]
+  );
   const highRiskFlash = useAiFlash();
   const hookStatus = useQuery({ queryKey: ['lark-hook-status', current?.appId, defaultAgentId], queryFn: () => api.larkHookStatus(current!.appId), enabled: Boolean(agentSelectionSaved && gateEnabled && step === 2) });
   const agentOptions = useQuery({ queryKey: agentModelsQueryKey(defaultAgentId, defaultModel), queryFn: () => loadAgentModels(defaultAgentId, defaultModel || undefined), enabled: Boolean(defaultAgentId), initialData: () => readCachedAgentModels(defaultAgentId, defaultModel || undefined), initialDataUpdatedAt: 0, refetchOnMount: 'always', staleTime: 5 * 60_000 });
@@ -385,7 +376,9 @@ export function LarkConfigPanel({ agents, onClose, onOpenRegexTriggers, embedded
       authForm: LarkAuthFormState;
       restrictUsers: boolean;
       allowedUserNames: string[];
+      allowedUserBindings: Array<[string, string]>;
       allowedBotNames: string[];
+      allowedBotBindings: Array<[string, string]>;
       peerBotsAllowed: boolean;
       defaultAgentId: string;
       defaultModel: string;
@@ -398,6 +391,7 @@ export function LarkConfigPanel({ agents, onClose, onOpenRegexTriggers, embedded
       sessionRoute: LarkSessionRoute;
       mainRouteFallback: LarkMainRouteFallback;
       highRiskAllowedUserNames: string[];
+      highRiskAllowedUserBindings: Array<[string, string]>;
       highRiskPattern: string;
       gateEnabled: boolean;
       hardGateEnabled: boolean;
@@ -430,8 +424,12 @@ export function LarkConfigPanel({ agents, onClose, onOpenRegexTriggers, embedded
     const nextWebBaseUrl = bot?.webBaseUrl ?? '';
     const nextAppId = bot?.appId ?? '';
     const nextRestrictUsers = Boolean(bot?.allowedUsers.length || bot?.allowedEmails.length || bot?.allowedUserNames?.length);
-    const nextAllowedUserNames = bot?.allowedUserNames?.length ? bot.allowedUserNames : (bot?.allowedUsers ?? []).map(user => user.name);
-    const nextAllowedBotNames = bot?.allowedBotNames?.length ? bot.allowedBotNames : (bot?.allowedBots ?? []).map(b => b.name);
+    const hydratedUsers = hydrateLarkAllowlistField(bot?.allowedUsers, bot?.allowedUserNames);
+    const nextAllowedUserNames = hydratedUsers.entries;
+    const nextAllowedUserBindings = hydratedUsers.boundByEntry;
+    const hydratedBots = hydrateLarkAllowlistField(bot?.allowedBots, bot?.allowedBotNames);
+    const nextAllowedBotNames = hydratedBots.entries;
+    const nextAllowedBotBindings = hydratedBots.boundByEntry;
     const nextPeerBotsAllowed = bot?.peerBotsAllowed !== false;
     const nextDefaultAgentId = agents.some(agent => agent.id === bot?.defaultAgentId) ? bot?.defaultAgentId ?? '' : agents[0]?.id ?? '';
     const nextDefaultModel = bot?.defaultModel ?? '';
@@ -458,7 +456,9 @@ export function LarkConfigPanel({ agents, onClose, onOpenRegexTriggers, embedded
     const nextGroupMainReplyMode = bot ? normalizeLarkGroupMainReplyMode(bot.groupMainReplyMode) : DEFAULT_NEW_LARK_BOT_FORM.groupMainReplyMode;
     const nextSessionRoute = bot ? normalizeLarkSessionRoute(bot.sessionRoute) : DEFAULT_NEW_LARK_BOT_FORM.sessionRoute;
     const nextMainRouteFallback = bot ? normalizeLarkMainRouteFallback(bot.mainRouteFallback) : DEFAULT_NEW_LARK_BOT_FORM.mainRouteFallback;
-    const nextHighRiskAllowedUserNames = bot?.highRiskAllowedUserNames?.length ? bot.highRiskAllowedUserNames : (bot?.highRiskAllowedUsers ?? []).map(user => user.name);
+    const hydratedHighRiskUsers = hydrateLarkAllowlistField(bot?.highRiskAllowedUsers, bot?.highRiskAllowedUserNames);
+    const nextHighRiskAllowedUserNames = hydratedHighRiskUsers.entries;
+    const nextHighRiskAllowedUserBindings = hydratedHighRiskUsers.boundByEntry;
     const nextHighRiskPattern = bot?.highRiskPattern ?? '';
     const nextGateEnabled = bot ? bot.gateEnabled : DEFAULT_NEW_LARK_BOT_FORM.gateEnabled;
     const nextHardGateEnabled = bot?.hardGateEnabled ?? false;
@@ -473,7 +473,9 @@ export function LarkConfigPanel({ agents, onClose, onOpenRegexTriggers, embedded
     setAuthForm(nextAuth);
     setRestrictUsers(nextRestrictUsers);
     setAllowedUserNames(nextAllowedUserNames);
+    setAllowedUserBindings(nextAllowedUserBindings);
     setAllowedBotNames(nextAllowedBotNames);
+    setAllowedBotBindings(nextAllowedBotBindings);
     setPeerBotsAllowed(nextPeerBotsAllowed);
     setDefaultAgentId(nextDefaultAgentId);
     setDefaultModel(nextDefaultModel);
@@ -501,6 +503,7 @@ export function LarkConfigPanel({ agents, onClose, onOpenRegexTriggers, embedded
     setSessionRoute(nextSessionRoute);
     setMainRouteFallback(nextMainRouteFallback);
     setHighRiskAllowedUserNames(nextHighRiskAllowedUserNames);
+    setHighRiskAllowedUserBindings(nextHighRiskAllowedUserBindings);
     setHighRiskPattern(nextHighRiskPattern);
     setGateEnabled(nextGateEnabled);
     setHardGateEnabled(nextHardGateEnabled);
@@ -516,7 +519,9 @@ export function LarkConfigPanel({ agents, onClose, onOpenRegexTriggers, embedded
       authForm: nextAuth,
       restrictUsers: nextRestrictUsers,
       allowedUserNames: nextAllowedUserNames,
+      allowedUserBindings: serializeAllowlistBindings(nextAllowedUserBindings),
       allowedBotNames: nextAllowedBotNames,
+      allowedBotBindings: serializeAllowlistBindings(nextAllowedBotBindings),
       peerBotsAllowed: nextPeerBotsAllowed,
       defaultAgentId: nextDefaultAgentId,
       defaultModel: nextDefaultModel,
@@ -529,6 +534,7 @@ export function LarkConfigPanel({ agents, onClose, onOpenRegexTriggers, embedded
       sessionRoute: nextSessionRoute,
       mainRouteFallback: nextMainRouteFallback,
       highRiskAllowedUserNames: nextHighRiskAllowedUserNames,
+      highRiskAllowedUserBindings: serializeAllowlistBindings(nextHighRiskAllowedUserBindings),
       highRiskPattern: nextHighRiskPattern,
       gateEnabled: nextGateEnabled,
       hardGateEnabled: nextHardGateEnabled,
@@ -561,7 +567,9 @@ export function LarkConfigPanel({ agents, onClose, onOpenRegexTriggers, embedded
       authForm,
       restrictUsers,
       allowedUserNames,
+      allowedUserBindings: serializeAllowlistBindings(allowedUserBindings),
       allowedBotNames,
+      allowedBotBindings: serializeAllowlistBindings(allowedBotBindings),
       peerBotsAllowed,
       defaultAgentId,
       defaultModel,
@@ -574,6 +582,7 @@ export function LarkConfigPanel({ agents, onClose, onOpenRegexTriggers, embedded
       sessionRoute,
       mainRouteFallback,
       highRiskAllowedUserNames,
+      highRiskAllowedUserBindings: serializeAllowlistBindings(highRiskAllowedUserBindings),
       highRiskPattern,
       gateEnabled,
       hardGateEnabled,
@@ -604,7 +613,9 @@ export function LarkConfigPanel({ agents, onClose, onOpenRegexTriggers, embedded
       authForm,
       restrictUsers,
       allowedUserNames,
+      allowedUserBindings,
       allowedBotNames,
+      allowedBotBindings,
       peerBotsAllowed,
       defaultAgentId,
       defaultModel,
@@ -617,6 +628,7 @@ export function LarkConfigPanel({ agents, onClose, onOpenRegexTriggers, embedded
       sessionRoute,
       mainRouteFallback,
       highRiskAllowedUserNames,
+      highRiskAllowedUserBindings,
       highRiskPattern,
       gateEnabled,
       hardGateEnabled,
@@ -791,6 +803,13 @@ export function LarkConfigPanel({ agents, onClose, onOpenRegexTriggers, embedded
   const save = useMutation({
     mutationFn: async () => {
       const authPayload = buildLarkAuthPayload(authForm, appId, current);
+      const allowedUsersPayload = restrictUsers
+        ? buildLarkAllowlistSavePayload(allowedUserNames, allowedUserBindings)
+        : { users: [], names: [] };
+      const allowedBotsPayload = peerBotsAllowed
+        ? { users: [], names: [] }
+        : buildLarkAllowlistSavePayload(allowedBotNames, allowedBotBindings);
+      const highRiskPayload = buildLarkAllowlistSavePayload(highRiskAllowedUserNames, highRiskAllowedUserBindings);
       const larkSaved = await api.saveLarkConfig({
         stage: 'lark',
         ...authPayload,
@@ -798,9 +817,11 @@ export function LarkConfigPanel({ agents, onClose, onOpenRegexTriggers, embedded
         projectRootDir: projectRootDir.trim(),
         projectOwnerOpenId: projectOwnerOpenId.trim(),
         webBaseUrl: webBaseUrl.trim(),
-        allowedUserNames: restrictUsers ? allowedUserNames : [],
+        allowedUsers: allowedUsersPayload.users,
+        allowedUserNames: allowedUsersPayload.names,
         allowedEmails: [],
-        allowedBotNames: peerBotsAllowed ? [] : allowedBotNames,
+        allowedBots: allowedBotsPayload.users,
+        allowedBotNames: allowedBotsPayload.names,
         peerBotsAllowed,
         listening,
         pushIntervalMs,
@@ -833,7 +854,8 @@ export function LarkConfigPanel({ agents, onClose, onOpenRegexTriggers, embedded
           groupMainReplyMode,
           sessionRoute,
           mainRouteFallback,
-          highRiskAllowedUserNames,
+          highRiskAllowedUsers: highRiskPayload.users,
+          highRiskAllowedUserNames: highRiskPayload.names,
           highRiskAllowedEmails: [],
           highRiskPattern,
           gateEnabled,
@@ -877,6 +899,7 @@ export function LarkConfigPanel({ agents, onClose, onOpenRegexTriggers, embedded
 
   const installHook = useMutation({
     mutationFn: async () => {
+      const highRiskPayload = buildLarkAllowlistSavePayload(highRiskAllowedUserNames, highRiskAllowedUserBindings);
       const saved = await api.saveLarkConfig({
         stage: 'agent',
         originalAppId: current!.appId,
@@ -892,7 +915,8 @@ export function LarkConfigPanel({ agents, onClose, onOpenRegexTriggers, embedded
         groupMainReplyMode,
         sessionRoute,
         mainRouteFallback,
-        highRiskAllowedUserNames,
+        highRiskAllowedUsers: highRiskPayload.users,
+        highRiskAllowedUserNames: highRiskPayload.names,
         highRiskAllowedEmails: [],
         highRiskPattern,
         gateEnabled: true,
@@ -973,22 +997,29 @@ export function LarkConfigPanel({ agents, onClose, onOpenRegexTriggers, embedded
       list.push({ message: L('请先选择默认执行 Agent', 'Select a default execution Agent') });
     }
     if (restrictUsers && !allowedUserNames.length) {
-      list.push({ message: L('已限制指定成员，请至少添加 1 位成员姓名', 'Add at least 1 allowed member name') });
+      list.push({ message: L('已限制指定成员，请至少添加 1 位成员姓名或成员 ID', 'Add at least 1 allowed member name or ou_ ID') });
+    } else if (restrictUsers && !allowedUsersValidation.valid) {
+      list.push({ message: allowedUsersValidation.invalid[0]!.message });
     }
     if (!peerBotsAllowed && !allowedBotNames.length) {
-      list.push({ message: L('已限制指定互聊机器人，请至少添加 1 个机器人名称', 'Add at least 1 allowed peer bot name') });
+      list.push({ message: L('已限制指定互聊机器人，请至少添加 1 个机器人名称或 ID', 'Add at least 1 allowed peer bot name or ou_ ID') });
+    } else if (!peerBotsAllowed && !allowedBotsValidation.valid) {
+      list.push({ message: allowedBotsValidation.invalid[0]!.message });
+    }
+    if (gateEnabled && !highRiskUsersValidation.valid) {
+      list.push({ message: highRiskUsersValidation.invalid[0]!.message, openGate: true });
     }
     if (gateEnabled && !highRiskPatternValidation.valid) {
       list.push({ message: L('高危操作正则表达式语法无效', 'High-risk regex pattern is invalid'), openGate: true });
     }
     if (legacyHighRiskNeedsMigration) {
-      list.push({ message: L('需先将旧高危邮箱名单迁移为真实姓名', 'Migrate legacy high-risk email allowlist to full names'), openGate: true });
+      list.push({ message: L('需先将旧高危邮箱名单迁移为姓名或成员 ID', 'Migrate legacy high-risk email allowlist to names or ou_ IDs'), openGate: true });
     }
     if (!hardGateReadyToSave) {
       list.push({ message: L('开启硬门禁前需先保存默认 Agent 并配置 Hook', 'Save default Agent and configure Hook before enabling Hard Gate'), openGate: true });
     }
     return list;
-  }, [defaultAgentId, restrictUsers, allowedUserNames.length, peerBotsAllowed, allowedBotNames.length, gateEnabled, highRiskPatternValidation.valid, legacyHighRiskNeedsMigration, hardGateReadyToSave, L]);
+  }, [defaultAgentId, restrictUsers, allowedUserNames.length, allowedUsersValidation, peerBotsAllowed, allowedBotNames.length, allowedBotsValidation, gateEnabled, highRiskUsersValidation, highRiskPatternValidation.valid, legacyHighRiskNeedsMigration, hardGateReadyToSave, L]);
 
   const larkStageValid = step1Errors.length === 0;
   const agentStageValid = Boolean(step2Errors.length === 0 && agentCapabilitiesReady);
@@ -1036,17 +1067,17 @@ export function LarkConfigPanel({ agents, onClose, onOpenRegexTriggers, embedded
         focusInvalidField({ fieldId: 'lark-default-agent' });
         return true;
       }
-      if (restrictUsers && !allowedUserNames.length) {
+      if (restrictUsers && (!allowedUserNames.length || !allowedUsersValidation.valid)) {
         setStep(2);
         focusInvalidField({ fieldId: 'lark-allowed-users-input' });
         return true;
       }
-      if (!peerBotsAllowed && !allowedBotNames.length) {
+      if (!peerBotsAllowed && (!allowedBotNames.length || !allowedBotsValidation.valid)) {
         setStep(2);
         focusInvalidField({ fieldId: 'lark-allowed-bots-input' });
         return true;
       }
-      if (legacyHighRiskNeedsMigration) {
+      if (legacyHighRiskNeedsMigration || (gateEnabled && !highRiskUsersValidation.valid)) {
         setStep(2);
         setGateAdvOpen(true);
         focusInvalidField({ fieldId: 'lark-high-risk-users' });
@@ -1076,8 +1107,13 @@ export function LarkConfigPanel({ agents, onClose, onOpenRegexTriggers, embedded
     authReady,
     restrictUsers,
     allowedUserNames.length,
+    allowedUsersValidation.valid,
     peerBotsAllowed,
     allowedBotNames.length,
+    allowedBotsValidation.valid,
+    gateEnabled,
+    highRiskUsersValidation.valid,
+    legacyHighRiskNeedsMigration,
     quietReply,
     pushIntervalValid,
     traceLimitValid,
@@ -2389,21 +2425,53 @@ export function LarkConfigPanel({ agents, onClose, onOpenRegexTriggers, embedded
                 </div>
 
                 <div data-settings-field="lark-allowed-users">
-                  <SettingRow title={L("可使用机器人的成员", "Allowed Users")} description={L("输入飞书真实姓名；收到消息时再解析为稳定的 open_id，不读取邮箱。", "Enter full Lark names; resolved to stable open_id on arrival without reading emails.")}>
+                  <SettingRow title={L("可使用机器人的成员", "Allowed Users")} description={L("默认所有人可用；限制后仅名单内成员可与机器人对话。", "Everyone by default; restrict access to specific members.")}>
                     <RowSegmented ariaLabel={L("可使用机器人的成员", "Allowed Users")} value={restrictUsers ? 'restricted' : 'all'} onChange={value => setRestrictUsers(value === 'restricted')} options={[{ value: 'all', label: L("所有人", "Everyone") }, { value: 'restricted', label: L("指定成员", "Specific Members") }]}/>
                   </SettingRow>
                   {restrictUsers && <div className="border-t border-zinc-100 px-4 pb-3.5 pt-3" data-validation-field="lark-allowed-users-input">
-                    {Boolean(current?.allowedEmails.length && !current.allowedUsers.length) && <div className="mb-2 border-l-2 border-amber-400 bg-amber-50 px-2.5 py-2 text-[12px] leading-5 text-amber-800">{L("检测到旧邮箱白名单。请重新填写真实姓名；保存后改用姓名白名单，使用时解析 open_id，停止查询通讯录。", "Legacy email allowlist detected. Re-enter full names to migrate to name-based open_id resolution.")}</div>}
-                    <div><div className="text-[12px] font-medium text-zinc-500">{L("成员真实姓名", "Member full name")}<RequiredMark /></div><MemberNameTagInput value={allowedUserNames} onChange={setAllowedUserNames} placeholder={L("输入姓名后按 Enter", "Type name and press Enter")}/>{submitAttempted && !allowedUserNames.length && <InlineFieldError message={L("已限制指定成员，请至少添加 1 位成员姓名", "Add at least 1 allowed member name")}/>}<p className="mt-1 text-[12px] leading-5 text-zinc-400">{L("支持 Enter、逗号或粘贴多行生成标签。保存时不查询群成员；使用时精确匹配，找不到或重名时拒绝访问。", "Press Enter, comma, or paste lines to add tags. Exact match enforced at runtime.")}</p></div>
+                    <LarkAllowlistEditor
+                      fieldTestId="lark-allowed-users-editor"
+                      label={L("成员姓名或成员 ID（ou_…）", "Member name or ID (ou_…)")}
+                      required
+                      target="user"
+                      botAppId={current?.appId}
+                      entries={allowedUserNames}
+                      boundByEntry={allowedUserBindings}
+                      onChange={(nextEntries, nextBindings) => {
+                        setAllowedUserNames(nextEntries);
+                        setAllowedUserBindings(nextBindings);
+                      }}
+                      placeholder={L("输入飞书显示姓名或 ou_ 开头 ID，回车添加", "Enter Lark name or ou_ ID, press Enter")}
+                      helperText={L("按姓名匹配需与机器人至少同在一个群；遇重名或纯私聊，可直接填 ou_ 开头成员 ID。", "Name matching requires sharing a group with the bot; use an ou_ ID for duplicate names or DM-only.")}
+                      requiredError={submitAttempted && !allowedUserNames.length ? L("已限制指定成员，请至少添加 1 位成员姓名或成员 ID", "Add at least 1 allowed member name or ou_ ID") : undefined}
+                      banner={Boolean(current?.allowedEmails.length && !current.allowedUsers.length)
+                        ? <div className="mb-2 border-l-2 border-amber-400 bg-amber-50 px-2.5 py-2 text-[12px] leading-5 text-amber-800">{L("检测到旧邮箱白名单，请改填飞书显示姓名或 ou_ 开头成员 ID 后保存。", "Legacy email allowlist detected. Replace with Lark display names or ou_ IDs before saving.")}</div>
+                        : undefined}
+                    />
                   </div>}
                 </div>
 
                 <div className="border-t border-zinc-100" data-settings-field="lark-peer-bots">
-                  <SettingRow title={L("可调用机器人的其他机器人", "Allowed Peer Bots")} description={L("输入机器人名称；收到调用时再在群成员中解析 open_id。", "Enter bot names; resolved in group members when invoked.")}>
+                  <SettingRow title={L("可调用机器人的其他机器人", "Allowed Peer Bots")} description={L("控制同群其他机器人能否通过 @ 触发当前机器人。", "Control whether peer bots in the same group can trigger this bot.")}>
                     <RowSegmented ariaLabel={L("可调用机器人的其他机器人", "Allowed Peer Bots")} value={peerBotsAllowed ? 'all' : 'restricted'} onChange={value => setPeerBotsAllowed(value === 'all')} options={[{ value: 'all', label: L("所有机器人", "All Bots") }, { value: 'restricted', label: L("指定机器人", "Specific Bots") }]}/>
                   </SettingRow>
                   {!peerBotsAllowed && <div className="border-t border-zinc-100 px-4 pb-3.5 pt-3" data-validation-field="lark-allowed-bots-input">
-                    <div><div className="text-[12px] font-medium text-zinc-500">{L("机器人名称", "Bot Name")}<RequiredMark /></div><MemberNameTagInput value={allowedBotNames} onChange={setAllowedBotNames} placeholder={L("输入机器人名称后按 Enter", "Type bot name and press Enter")}/>{submitAttempted && !allowedBotNames.length && <InlineFieldError message={L("已限制指定互聊机器人，请至少添加 1 个机器人名称", "Add at least 1 allowed peer bot name")}/>}</div>
+                    <LarkAllowlistEditor
+                      fieldTestId="lark-allowed-bots-editor"
+                      label={L("机器人名称或 ID（ou_…）", "Bot name or ID (ou_…)")}
+                      required
+                      target="bot"
+                      botAppId={current?.appId}
+                      entries={allowedBotNames}
+                      boundByEntry={allowedBotBindings}
+                      onChange={(nextEntries, nextBindings) => {
+                        setAllowedBotNames(nextEntries);
+                        setAllowedBotBindings(nextBindings);
+                      }}
+                      placeholder={L("输入机器人名称或 ou_ 开头 ID，回车添加", "Enter bot name or ou_ ID, press Enter")}
+                      helperText={L("按名称匹配需与目标机器人在同一群内，也可直接填写其 ou_ 开头 ID。", "Name matching requires sharing a group with the bot, or enter its ou_ ID directly.")}
+                      requiredError={submitAttempted && !allowedBotNames.length ? L("已限制指定互聊机器人，请至少添加 1 个机器人名称或 ID", "Add at least 1 allowed peer bot name or ou_ ID") : undefined}
+                    />
                   </div>}
                 </div>
 
@@ -2762,10 +2830,24 @@ export function LarkConfigPanel({ agents, onClose, onOpenRegexTriggers, embedded
                 ) : (
                   <div className="space-y-3" data-settings-field="lark-high-risk-pattern">
                     <div data-validation-field="lark-high-risk-users">
-                      <div className="text-[12px] font-medium text-zinc-700">{L("允许执行高危操作的成员", "High-Risk Allowed Users")} <span className="font-normal text-zinc-400">{L("留空则继承普通成员名单", "Leave empty to inherit regular allowlist")}</span></div>
-                      <p className="mt-0.5 text-[12px] leading-5 text-zinc-500">{L("输入真实姓名，保存时解析为 open_id。", "Enter full names; resolved to open_id on save.")}</p>
-                      {legacyHighRiskNeedsMigration && <div className="mt-2 border-l-2 border-amber-400 bg-amber-50 px-2.5 py-2 text-[12px] leading-5 text-amber-800">{L("检测到旧高危邮箱名单。请重新选择成员后再保存，避免意外扩大高危权限。", "Legacy email list detected. Re-select allowed users before saving.")}</div>}
-                      <MemberNameTagInput value={highRiskAllowedUserNames} onChange={setHighRiskAllowedUserNames} placeholder={L("输入姓名后按 Enter", "Type name and press Enter")}/>
+                      <LarkAllowlistEditor
+                        fieldTestId="lark-high-risk-users-editor"
+                        label={L("允许执行高危操作的成员", "High-Risk Allowed Users")}
+                        optionalHint={L("留空则沿用上方成员白名单", "Leave empty to inherit regular allowlist")}
+                        target="user"
+                        botAppId={current?.appId}
+                        entries={highRiskAllowedUserNames}
+                        boundByEntry={highRiskAllowedUserBindings}
+                        onChange={(nextEntries, nextBindings) => {
+                          setHighRiskAllowedUserNames(nextEntries);
+                          setHighRiskAllowedUserBindings(nextBindings);
+                        }}
+                        placeholder={L("输入飞书显示姓名或 ou_ 开头 ID，回车添加", "Enter Lark name or ou_ ID, press Enter")}
+                        helperText={L("支持飞书显示姓名或 ou_ 开头成员 ID；按姓名匹配需与机器人同群，重名或纯私聊请填 ou_ ID。", "Enter Lark display names or ou_ IDs. Name matching requires a shared group; use ou_ IDs for duplicates or DM-only.")}
+                        banner={legacyHighRiskNeedsMigration
+                          ? <div className="mb-2 border-l-2 border-amber-400 bg-amber-50 px-2.5 py-2 text-[12px] leading-5 text-amber-800">{L("检测到旧高危邮箱名单，请改填姓名或 ou_ 开头成员 ID 后再保存，避免意外放宽权限。", "Legacy email list detected. Replace with names or ou_ IDs before saving.")}</div>
+                          : undefined}
+                      />
                     </div>
 
                     <div className="block">

@@ -36,7 +36,7 @@ import {
 import { getActiveServerLocale } from '../locale-service.js';
 import { sleep } from '../daemon/time.js';
 import { parseLarkMessageContent } from './message-content.js';
-import { isLarkOperatorAllowed, type OperatorAccessInput } from './access-config.js';
+import { isLarkOpenApiPermissionError, isLarkOperatorAllowed, type OperatorAccessInput } from './access-config.js';
 import {
   normalizeLarkClientAssertionConfig,
   normalizeLarkEndpointUrl,
@@ -1777,20 +1777,87 @@ export async function registerLarkRoutes(app: FastifyInstance, options: LarkRout
     return { owner: { openId: owner.openId, name: profile.name, ownerType: owner.ownerType, ...(profile.avatarUrl ? { avatarUrl: profile.avatarUrl } : {}) } };
   }));
 
-  // 按姓名搜人（机器人可见范围）：复用白名单解析那套「扫机器人所在群找同名成员」，
-  // 建新群时不必让用户自己提供 open_id。找不到/同名多人时按普通结果返回，不抛 5xx。
-  app.get<{ Querystring: { appId?: string; q?: string } }>('/api/lark/member-search', larkErrors(async request => {
+  // 按姓名/ID 搜人（机器人可见范围）：
+  // - 默认精确模式兼容历史「托管」弹窗按姓名反查；
+  // - mode=contains 时返回可见群成员列表及所属群名，支持白名单下拉直选与重名消歧。
+  app.get<{ Querystring: { appId?: string; q?: string; memberType?: string; mode?: string } }>('/api/lark/member-search', larkErrors(async request => {
     const appId = request.query.appId?.trim();
-    const query = request.query.q?.trim();
+    const query = request.query.q?.trim() ?? '';
+    const memberType = request.query.memberType === 'bot' ? 'bot' : 'user';
+    const mode = request.query.mode === 'contains' ? 'contains' : 'exact';
     if (!appId) throw new LarkServiceError('INVALID_MEMBER_SEARCH', 'appId is required', 400);
-    if (!query) return { users: [] };
     const bot = await resolveService(undefined, appId);
+    if (mode === 'contains') {
+      try {
+        const result = await bot.searchVisibleChatMembers({ query, memberTypes: [memberType], limit: 50 });
+        return {
+          users: result.users.map(user => ({ openId: user.openId, name: user.name, chatNames: user.chatNames })),
+          scannedChats: result.scannedChats,
+          scannedMembers: result.scannedMembers,
+          truncatedChats: result.truncatedChats
+        };
+      } catch (error) {
+        if (error instanceof LarkServiceError && ['LARK_NAME_RESOLUTION_LIMIT'].includes(error.code)) {
+          return { users: [], error: error.message, errorCode: error.code };
+        }
+        if (isLarkOpenApiPermissionError(error)) {
+          const authUrl = /^cli_[\w-]+$/.test(appId) ? `https://open.larkoffice.com/app/${encodeURIComponent(appId)}/auth` : undefined;
+          return {
+            users: [],
+            error: error instanceof Error ? error.message : String(error),
+            errorCode: error instanceof LarkServiceError ? error.code : 'LARK_PERMISSION_REQUIRED',
+            isPermissionError: true,
+            ...(authUrl ? { permissionUrl: authUrl } : {})
+          };
+        }
+        throw error;
+      }
+    }
+    if (!query) return { users: [] };
     try {
-      const users = await bot.resolveChatUsersByNames([query]);
+      const users = await bot.resolveChatUsersByNames([query], [memberType]);
       return { users: users.map(user => ({ openId: user.openId, name: user.name })) };
     } catch (error) {
-      if (error instanceof LarkServiceError && ['LARK_USER_NAME_NOT_FOUND', 'LARK_USER_NAME_AMBIGUOUS', 'LARK_NAME_RESOLUTION_LIMIT'].includes(error.code)) {
+      if (error instanceof LarkServiceError && ['LARK_USER_NAME_NOT_FOUND', 'LARK_USER_NAME_AMBIGUOUS', 'LARK_NAME_RESOLUTION_LIMIT', 'INVALID_LARK_ALLOWLIST_ENTRY'].includes(error.code)) {
         return { users: [], error: error.message };
+      }
+      throw error;
+    }
+  }));
+
+  // 白名单保存前预检（Issue #190）：逐条回报「已匹配 / open_id 直填 / 未找到 / 重名需选择 / 格式无效」，
+  // 并明确区分「缺 OpenAPI 权限」与「群成员已成功拉取但未命中」。
+  app.post<{ Body: { appId?: string; entries?: unknown; memberType?: string } }>('/api/lark/allowlist/validate', larkErrors(async request => {
+    const appId = request.body?.appId?.trim();
+    if (!appId) throw new LarkServiceError('INVALID_ALLOWLIST_VALIDATE', 'appId is required', 400);
+    const rawEntries = request.body?.entries;
+    if (!Array.isArray(rawEntries) || rawEntries.some(item => typeof item !== 'string')) {
+      throw new LarkServiceError('INVALID_ALLOWLIST_VALIDATE', 'entries must be an array of strings', 400);
+    }
+    const memberType = request.body?.memberType === 'bot' ? 'bot' : 'user';
+    const bot = await resolveService(undefined, appId);
+    try {
+      const result = await bot.resolveChatUsersByNamesDetailed(rawEntries, [memberType]);
+      return {
+        ok: true as const,
+        scannedChats: result.scannedChats,
+        scannedMembers: result.scannedMembers,
+        truncatedChats: result.truncatedChats,
+        entries: result.entries
+      };
+    } catch (error) {
+      if (error instanceof LarkServiceError) {
+        const isPermissionError = isLarkOpenApiPermissionError(error);
+        const permissionUrl = isPermissionError && /^cli_[\w-]+$/.test(appId)
+          ? `https://open.larkoffice.com/app/${encodeURIComponent(appId)}/auth`
+          : undefined;
+        return {
+          ok: false as const,
+          errorCode: error.code,
+          error: error.message,
+          isPermissionError,
+          ...(permissionUrl ? { permissionUrl } : {})
+        };
       }
       throw error;
     }

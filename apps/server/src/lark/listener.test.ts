@@ -1,5 +1,5 @@
 import { createRepositories } from '@agent-dock/agent-dock-storage';
-import { saveLarkConfig } from './config.js';
+import { readLarkConfig, saveLarkConfig } from './config.js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { AgentEvent, Session } from '@agent-dock/agent-dock-shared';
 import type { StoredLarkConfig } from './config.js';
@@ -5956,5 +5956,114 @@ describe('Lark groupMainReplyMode: direct vs auto-new thread (#165)', () => {
     const warnPayloads = sdkLogger.warn.mock.calls.map(call => JSON.stringify(call));
     expect(warnPayloads.some(msg => msg.includes('im.message.reaction.deleted_v1'))).toBe(false);
     listener.stop();
+  });
+
+  it('Issue #190: isolates a single invalid allowlist entry without locking out matched members, separates non-permission errors, and preserves #184 high-risk fail-closed', async () => {
+    const runtime = {
+      start: vi.fn(async () => session),
+      getSession: vi.fn(async () => session),
+      subscribe: vi.fn(() => vi.fn()),
+      send: vi.fn(async () => {}),
+      interrupt: vi.fn(async () => {}),
+      setRiskPolicy: vi.fn(async () => {})
+    };
+    const log = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
+
+    // 1. 混合名单 ['张三', 'alice.smith']：张三正常放行，陌生人被拒，绝不因 alice.smith 锁死张三
+    const repo1 = await bindingRepository({ allowedUserNames: ['张三', 'alice.smith'] });
+    const service1 = {
+      addReaction: vi.fn(async () => ({ reactionId: 'r1' })),
+      deleteReaction: vi.fn(async () => {}),
+      send: vi.fn(async () => ({ messageId: 'om_card' })),
+      reply: vi.fn(async () => ({ messageId: 'om_card' })),
+      update: vi.fn(async () => ({ messageId: 'om_card' })),
+      resolveChatUsersByNames: vi.fn(),
+      resolveChatUsersByNamesDetailed: vi.fn(async () => ({
+        resolved: [{ openId: 'ou_zhangsan', name: '张三' }],
+        entries: [
+          { input: '张三', status: 'matched' as const, user: { openId: 'ou_zhangsan', name: '张三' }, chatNames: ['研发群'] },
+          { input: 'alice.smith', status: 'not_found' as const }
+        ],
+        missing: ['alice.smith'],
+        ambiguous: [],
+        scannedChats: 1,
+        scannedMembers: 8,
+        truncatedChats: []
+      }))
+    };
+    const coord1 = new LarkMessageCoordinator(runtime as any, service1 as any, log, Math.random, 'ou_bot', undefined, undefined, repo1);
+    const saved1 = (await readLarkConfig(repo1, config.appId))!;
+    coord1.handle({ messageId: 'om_ok_zs', chatId: 'oc_p2p', chatType: 'p2p', messageType: 'text', content: '{"text":"你好"}', senderOpenId: 'ou_zhangsan', mentions: [] }, saved1);
+    await vi.waitFor(() => expect(runtime.send).toHaveBeenCalledOnce());
+    expect(log.warn).toHaveBeenCalledWith(expect.objectContaining({ event: 'lark_allowlist_partial_unresolved', missing: ['alice.smith'] }), expect.any(String));
+
+    // 陌生人发消息（独立私聊，不被前一轮排队阻塞）：严格拒绝且返回标准「当前账号不在机器人白名单中」
+    coord1.handle({ messageId: 'om_stranger', chatId: 'oc_p2p_stranger', chatType: 'p2p', messageType: 'text', content: '{"text":"越权尝试"}', senderOpenId: 'ou_stranger', mentions: [] }, (await readLarkConfig(repo1, config.appId))!);
+    await vi.waitFor(() => expect(service1.send).toHaveBeenCalledTimes(2));
+    expect(JSON.stringify(service1.send.mock.calls)).toContain('当前账号不在机器人白名单中');
+    expect(runtime.send).toHaveBeenCalledOnce();
+    coord1.stop();
+
+    // 2. 全量未命中时 fail-closed，报错卡片明确写清「并非飞书接口权限问题」
+    const repo2 = await bindingRepository({ allowedUserNames: ['alice.smith'] });
+    const service2 = {
+      addReaction: vi.fn(async () => ({ reactionId: 'r2' })),
+      deleteReaction: vi.fn(async () => {}),
+      send: vi.fn(async () => ({ messageId: 'om_card_2' })),
+      reply: vi.fn(async () => ({ messageId: 'om_card_2' })),
+      update: vi.fn(async () => ({ messageId: 'om_card_2' })),
+      resolveChatUsersByNames: vi.fn(),
+      resolveChatUsersByNamesDetailed: vi.fn(async () => ({
+        resolved: [],
+        entries: [{ input: 'alice.smith', status: 'not_found' as const }],
+        missing: ['alice.smith'],
+        ambiguous: [],
+        scannedChats: 2,
+        scannedMembers: 12,
+        truncatedChats: []
+      }))
+    };
+    const coord2 = new LarkMessageCoordinator(runtime as any, service2 as any, log, Math.random, 'ou_bot', undefined, undefined, repo2);
+    coord2.handle({ messageId: 'om_all_missing', chatId: 'oc_p2p', chatType: 'p2p', messageType: 'text', content: '{"text":"测试"}', senderOpenId: 'ou_zhangsan', mentions: [] }, (await readLarkConfig(repo2, config.appId))!);
+    await vi.waitFor(() => expect(service2.send).toHaveBeenCalledOnce());
+    const cardPayload2 = JSON.stringify(service2.send.mock.calls[0]);
+    expect(cardPayload2).toContain('白名单成员未找到');
+    expect(cardPayload2).toContain('并非飞书接口权限问题');
+    expect(runtime.send).toHaveBeenCalledOnce();
+    coord2.stop();
+
+    // 3. 高危白名单全未命中时（兼容 #184）：普通白名单成员可正常对话，但 highRiskAuthorized 严格 fail-closed 为 false，绝不继承 botOperatorAllowed 提权！
+    runtime.send.mockClear();
+    runtime.setRiskPolicy.mockClear();
+    const repo3 = await bindingRepository({
+      allowedUsers: [{ openId: 'ou_zhangsan', name: '张三' }],
+      gateEnabled: true,
+      softGateEnabled: true,
+      hardGateEnabled: true,
+      highRiskAllowedUserNames: ['typo_admin']
+    });
+    const service3 = {
+      addReaction: vi.fn(async () => ({ reactionId: 'r3' })),
+      deleteReaction: vi.fn(async () => {}),
+      send: vi.fn(async () => ({ messageId: 'om_card_3' })),
+      reply: vi.fn(async () => ({ messageId: 'om_card_3' })),
+      update: vi.fn(async () => ({ messageId: 'om_card_3' })),
+      resolveChatUsersByNames: vi.fn(),
+      resolveChatUsersByNamesDetailed: vi.fn(async () => ({
+        resolved: [],
+        entries: [{ input: 'typo_admin', status: 'not_found' as const }],
+        missing: ['typo_admin'],
+        ambiguous: [],
+        scannedChats: 1,
+        scannedMembers: 5,
+        truncatedChats: []
+      }))
+    };
+    const coord3 = new LarkMessageCoordinator(runtime as any, service3 as any, log, Math.random, 'ou_bot', undefined, undefined, repo3);
+    coord3.handle({ messageId: 'om_hr_fail_closed', chatId: 'oc_p2p', chatType: 'p2p', messageType: 'text', content: '{"text":"帮我看下日志"}', senderOpenId: 'ou_zhangsan', mentions: [] }, (await readLarkConfig(repo3, config.appId))!);
+    await vi.waitFor(() => expect(runtime.send).toHaveBeenCalledOnce());
+    expect(runtime.setRiskPolicy).toHaveBeenCalledWith('ses_1', expect.objectContaining({ enabled: true, authorized: false }));
+    expect(runtime.send.mock.calls[0]![2]).toContain('[AgentDock 安全策略 · 自动注入]');
+    coord3.stop();
   });
 });

@@ -52,6 +52,28 @@ describe('form-validation helper & primitives', () => {
     expect(attrs.has('data-validation-flash')).toBe(false);
   });
 
+  it('prefers focusing nested input/textarea/combobox before action buttons inside a validation container', () => {
+    const focusInput = vi.fn();
+    const focusButton = vi.fn();
+    const input = { matches: () => true, focus: focusInput } as unknown as HTMLElement;
+    const button = { matches: () => true, focus: focusButton } as unknown as HTMLElement;
+    const container = {
+      matches: () => false,
+      querySelector: (selector: string) => (selector.includes('input:not([disabled])') ? input : button),
+      scrollIntoView: vi.fn(),
+      setAttribute: vi.fn(),
+      removeAttribute: vi.fn(),
+      offsetWidth: 100
+    } as unknown as HTMLElement;
+    const fakeRoot = {
+      querySelector: (selector: string) => (selector === '[data-validation-field="allowlist-field"]' ? container : null)
+    } as unknown as ParentNode;
+
+    expect(focusInvalidFieldNow({ fieldId: 'allowlist-field', root: fakeRoot })).toBe(true);
+    expect(focusInput).toHaveBeenCalledOnce();
+    expect(focusButton).not.toHaveBeenCalled();
+  });
+
   it('renders RequiredMark and InlineFieldError cleanly in both zh-CN and en-US without CJK leakage', () => {
     const zhMark = renderToStaticMarkup(
       <I18nProvider locale="zh-CN">

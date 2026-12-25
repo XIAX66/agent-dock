@@ -868,3 +868,71 @@ describe('Lark bot groupTools defaults & one-time upgrade migration (#145)', () 
     expect(await readLarkGroupToolsMigrationNotice(repo)).toBeUndefined();
   });
 });
+
+describe('Lark allowlist direct open_id & config-time validation (#190)', () => {
+  it('promotes direct ou_* entries immediately into bound users across user, bot, and high-risk lists', async () => {
+    const repo = repository();
+    const saved = await configured(repo, {
+      allowedUserNames: ['ou_direct_user', '张三'],
+      allowedBotNames: ['ou_direct_bot', '协作机器人'],
+      highRiskAllowedUserNames: ['ou_direct_admin']
+    });
+    expect(saved.allowedUsers).toEqual([{ openId: 'ou_direct_user', name: 'ou_direct_user' }]);
+    expect(saved.allowedUserNames).toEqual(['张三']);
+    expect(saved.allowedBots).toEqual([{ openId: 'ou_direct_bot', name: 'ou_direct_bot' }]);
+    expect(saved.allowedBotNames).toEqual(['协作机器人']);
+    expect(saved.highRiskAllowedUsers).toEqual([{ openId: 'ou_direct_admin', name: 'ou_direct_admin' }]);
+    expect(saved.highRiskAllowedUserNames).toEqual([]);
+  });
+
+  it('merges explicit allowedUsers (e.g. disambiguated duplicates) with pending allowedUserNames and preserves existing bindings', async () => {
+    const repo = repository();
+    await configured(repo, {
+      allowedUsers: [{ openId: 'ou_zhangsan', name: '张三' }]
+    });
+    // 添加新姓名李四时保留既有张三的 open_id 绑定，不丢失既有绑定
+    const added = await configured(repo, {
+      originalAppId: 'cli_test',
+      allowedUserNames: ['张三', '李四']
+    });
+    expect(added.allowedUsers).toEqual([{ openId: 'ou_zhangsan', name: '张三' }]);
+    expect(added.allowedUserNames).toEqual(['李四']);
+
+    // 同时提交显式消歧成员 + 待解析姓名
+    const disambiguated = await configured(repo, {
+      originalAppId: 'cli_test',
+      allowedUsers: [
+        { openId: 'ou_zw_1', name: '张伟' },
+        { openId: 'ou_zw_2', name: '张伟' }
+      ],
+      allowedUserNames: ['王五']
+    });
+    expect(disambiguated.allowedUsers).toEqual([
+      { openId: 'ou_zw_1', name: '张伟' },
+      { openId: 'ou_zw_2', name: '张伟' }
+    ]);
+    expect(disambiguated.allowedUserNames).toEqual(['王五']);
+  });
+
+  it('rejects emails, @mentions, malformed ou_, and wrong Lark ID prefixes at save time while staying tolerant of legacy DB records', async () => {
+    const repo = repository();
+    for (const invalidEntry of ['alice@company.com', '@张三', 'ou_', 'OU_123', 'on_union1', 'oc_chat1', 'cli_bot1']) {
+      await expect(
+        configured(repo, { allowedUserNames: ['张三', invalidEntry] })
+      ).rejects.toMatchObject({ code: 'INVALID_LARK_ALLOWLIST_ENTRY', statusCode: 400 });
+    }
+    await expect(
+      configured(repo, { allowedBotNames: ['cli_peer'] })
+    ).rejects.toMatchObject({ code: 'INVALID_LARK_ALLOWLIST_ENTRY', statusCode: 400 });
+    await expect(
+      configured(repo, { highRiskAllowedUserNames: ['admin@example.com'] })
+    ).rejects.toMatchObject({ code: 'INVALID_LARK_ALLOWLIST_ENTRY', statusCode: 400 });
+
+    // 历史已落盘数据即使包含异常旧字符串也绝不能在读取时丢弃整条机器人配置
+    await repo.set(larkBotsConfigKey, JSON.stringify([
+      { appId: 'cli_legacy_raw', appSecret: 'secret', allowedUserNames: ['张三', 'legacy@example.com'] }
+    ]));
+    const loaded = await readLarkConfig(repo, 'cli_legacy_raw');
+    expect(loaded?.allowedUserNames).toEqual(['张三', 'legacy@example.com']);
+  });
+});

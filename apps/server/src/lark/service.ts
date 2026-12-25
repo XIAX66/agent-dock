@@ -1,6 +1,14 @@
 import { abortable } from '../abortable.js';
 import { readFile } from 'node:fs/promises';
-import { formatInteractionSourceBadge, tShared, type Locale } from '@agent-dock/agent-dock-shared';
+import {
+  classifyLarkAllowlistEntry,
+  formatInteractionSourceBadge,
+  formatLarkAllowlistInvalidReason,
+  normalizeLarkAllowlistEntryKey,
+  normalizeLarkAllowlistNameKey,
+  tShared,
+  type Locale
+} from '@agent-dock/agent-dock-shared';
 import { degradeMarkdownForLark } from './output-plugins/gen-ui-degrade.js';
 import { sleep } from '../daemon/time.js';
 import { getActiveServerLocale } from '../locale-service.js';
@@ -462,6 +470,46 @@ export interface LarkChatsResult {
   pageToken?: string;
 }
 export interface LarkResolvedUser { openId: string; name: string }
+export interface LarkAllowlistCandidate {
+  openId: string;
+  name: string;
+  chatNames: string[];
+}
+export type LarkAllowlistEntryResolutionStatus =
+  | 'matched'
+  | 'direct_open_id'
+  | 'not_found'
+  | 'ambiguous'
+  | 'invalid';
+export interface LarkAllowlistEntryResolution {
+  input: string;
+  status: LarkAllowlistEntryResolutionStatus;
+  user?: LarkResolvedUser;
+  chatNames?: string[];
+  candidates?: LarkAllowlistCandidate[];
+  reason?: string;
+}
+export interface LarkResolveChatUsersDetailedResult {
+  resolved: LarkResolvedUser[];
+  entries: LarkAllowlistEntryResolution[];
+  missing: string[];
+  ambiguous: Array<{ name: string; candidates: LarkAllowlistCandidate[] }>;
+  scannedChats: number;
+  scannedMembers: number;
+  truncatedChats: string[];
+}
+export interface LarkVisibleMember {
+  openId: string;
+  name: string;
+  memberType: LarkChatMemberType;
+  chatNames: string[];
+}
+export interface LarkSearchVisibleMembersResult {
+  users: LarkVisibleMember[];
+  scannedChats: number;
+  scannedMembers: number;
+  truncatedChats: string[];
+}
 export interface LarkChatMessageSender { id?: string; idType?: string; type?: string; tenantKey?: string; name?: string }
 export interface LarkChatMessageMention { id?: string; idType?: string; key?: string; name?: string; tenantKey?: string }
 export interface LarkChatMessage {
@@ -1667,28 +1715,59 @@ export class LarkCardService {
     };
   }
 
-  async resolveChatUsersByNames(inputNames: string[], memberTypes: LarkChatMemberType[] = ['user']): Promise<LarkResolvedUser[]> {
-    const names = [...new Map(inputNames.map(value => String(value).trim()).filter(Boolean).map(name => [name.normalize('NFKC').toLocaleLowerCase(), name])).values()];
-    if (names.length > 50) throw new LarkServiceError('LARK_TOO_MANY_USER_NAMES', '一次最多解析 50 个成员姓名', 400);
-    if (!names.length) return [];
-    const requested = new Map(names.map(name => [name.normalize('NFKC').toLocaleLowerCase(), name]));
-    const matches = new Map([...requested.keys()].map(key => [key, new Map<string, LarkResolvedUser>()]));
+  private async scanVisibleChatMembers(memberTypes: LarkChatMemberType[] = ['user']): Promise<{
+    scannedChats: number;
+    truncatedChats: string[];
+    byOpenId: Map<string, { openId: string; name: string; memberType: LarkChatMemberType; chatNames: Set<string> }>;
+    byNameKey: Map<string, Map<string, { openId: string; name: string; chatNames: Set<string> }>>;
+  }> {
+    const byOpenId = new Map<string, { openId: string; name: string; memberType: LarkChatMemberType; chatNames: Set<string> }>();
+    const byNameKey = new Map<string, Map<string, { openId: string; name: string; chatNames: Set<string> }>>();
+    const truncatedChats = new Set<string>();
+    let scannedChats = 0;
     let chatPageToken: string | undefined;
     let chatPages = 0;
     let memberPageRequests = 0;
     do {
-      if (++chatPages > 10) throw new LarkServiceError('LARK_NAME_RESOLUTION_LIMIT', '机器人所在群过多，无法安全完成姓名解析', 409);
+      if (++chatPages > 10) throw new LarkServiceError('LARK_NAME_RESOLUTION_LIMIT', '机器人所在群过多，无法安全完成成员扫描', 409);
       const chats = await this.listChats(chatPageToken);
       for (const chat of chats.items) {
+        scannedChats += 1;
         let memberPageToken: string | undefined;
         do {
-          if (++memberPageRequests > 500) throw new LarkServiceError('LARK_NAME_RESOLUTION_LIMIT', '群成员数据过多，无法安全完成姓名解析', 409);
-          const members = await this.listChatMembers({ chatId: chat.chatId, memberTypes, pageSize: 100, ...(memberPageToken ? { pageToken: memberPageToken } : {}) });
-          if (members.securityLimited) throw new LarkServiceError('LARK_MEMBER_LIST_TRUNCATED', `群“${chat.name}”的成员列表被飞书安全策略截断，无法可靠解析姓名`, 409);
+          if (++memberPageRequests > 500) throw new LarkServiceError('LARK_NAME_RESOLUTION_LIMIT', '群成员数据过多，无法安全完成成员扫描', 409);
+          const members = await this.listChatMembers({
+            chatId: chat.chatId,
+            memberTypes,
+            pageSize: 100,
+            ...(memberPageToken ? { pageToken: memberPageToken } : {})
+          });
+          if (members.securityLimited) truncatedChats.add(chat.name);
           for (const member of members.items) {
-            const key = member.name.trim().normalize('NFKC').toLocaleLowerCase();
             const openId = member.openId ?? (member.memberId.startsWith('ou_') ? member.memberId : undefined);
-            if (openId && matches.has(key)) matches.get(key)!.set(openId, { openId, name: member.name.trim() || requested.get(key)! });
+            if (!openId) continue;
+            const displayName = member.name.trim() || openId;
+            const existing = byOpenId.get(openId);
+            if (existing) {
+              existing.chatNames.add(chat.name);
+              if (existing.name === existing.openId && displayName !== openId) existing.name = displayName;
+            } else {
+              byOpenId.set(openId, { openId, name: displayName, memberType: member.memberType, chatNames: new Set([chat.name]) });
+            }
+            const nameKey = normalizeLarkAllowlistNameKey(displayName);
+            if (nameKey) {
+              let bucket = byNameKey.get(nameKey);
+              if (!bucket) {
+                bucket = new Map();
+                byNameKey.set(nameKey, bucket);
+              }
+              const hit = bucket.get(openId);
+              if (hit) {
+                hit.chatNames.add(chat.name);
+              } else {
+                bucket.set(openId, { openId, name: displayName, chatNames: new Set([chat.name]) });
+              }
+            }
           }
           if (members.hasMore && !members.pageToken) throw new LarkServiceError('LARK_PAGINATION_ERROR', '飞书返回了不完整的群成员分页信息', 502);
           memberPageToken = members.hasMore ? members.pageToken : undefined;
@@ -1697,11 +1776,217 @@ export class LarkCardService {
       if (chats.hasMore && !chats.pageToken) throw new LarkServiceError('LARK_PAGINATION_ERROR', '飞书返回了不完整的群聊分页信息', 502);
       chatPageToken = chats.hasMore ? chats.pageToken : undefined;
     } while (chatPageToken);
-    const missing = [...requested].filter(([key]) => !matches.get(key)?.size).map(([, name]) => name);
-    if (missing.length) throw new LarkServiceError('LARK_USER_NAME_NOT_FOUND', `机器人所在群中找不到成员：${missing.join('、')}`, 409);
-    const ambiguous = [...requested].filter(([key]) => (matches.get(key)?.size ?? 0) > 1).map(([, name]) => name);
-    if (ambiguous.length) throw new LarkServiceError('LARK_USER_NAME_AMBIGUOUS', `以下姓名对应多个不同成员，无法安全选择：${ambiguous.join('、')}`, 409);
-    return [...requested.keys()].map(key => [...matches.get(key)!.values()][0]!);
+    return {
+      scannedChats,
+      truncatedChats: [...truncatedChats],
+      byOpenId,
+      byNameKey
+    };
+  }
+
+  /** 列出并按关键词模糊检索机器人可见群成员（含所属群列表，用于白名单直选与重名消歧）。 */
+  async searchVisibleChatMembers(options: {
+    query?: string;
+    memberTypes?: LarkChatMemberType[];
+    limit?: number;
+  } = {}): Promise<LarkSearchVisibleMembersResult> {
+    const memberTypes: LarkChatMemberType[] = options.memberTypes?.length ? options.memberTypes : ['user'];
+    const limit = Math.min(100, Math.max(1, Math.floor(options.limit ?? 50)));
+    const scan = await this.scanVisibleChatMembers(memberTypes);
+    const rawQuery = String(options.query ?? '').trim();
+    const queryKey = normalizeLarkAllowlistNameKey(rawQuery);
+    const scored: Array<{ rank: number; member: LarkVisibleMember }> = [];
+    for (const item of scan.byOpenId.values()) {
+      const chatNames = [...item.chatNames];
+      if (!queryKey) {
+        scored.push({ rank: 10, member: { openId: item.openId, name: item.name, memberType: item.memberType, chatNames } });
+        continue;
+      }
+      const nameKey = normalizeLarkAllowlistNameKey(item.name);
+      const idKey = item.openId.toLowerCase();
+      let rank = -1;
+      if (nameKey === queryKey || idKey === queryKey) rank = 0;
+      else if (nameKey.startsWith(queryKey) || idKey.startsWith(queryKey)) rank = 1;
+      else if (nameKey.includes(queryKey) || idKey.includes(queryKey)) rank = 2;
+      else if (chatNames.some(chatName => normalizeLarkAllowlistNameKey(chatName).includes(queryKey))) rank = 3;
+      if (rank >= 0) {
+        scored.push({ rank, member: { openId: item.openId, name: item.name, memberType: item.memberType, chatNames } });
+      }
+    }
+    scored.sort((a, b) => a.rank - b.rank || a.member.name.localeCompare(b.member.name, 'zh-CN') || a.member.openId.localeCompare(b.member.openId));
+    return {
+      users: scored.slice(0, limit).map(item => item.member),
+      scannedChats: scan.scannedChats,
+      scannedMembers: scan.byOpenId.size,
+      truncatedChats: scan.truncatedChats
+    };
+  }
+
+  /**
+   * 逐条解析白名单输入（同时支持飞书显示姓名与 `ou_` 开头 `open_id`）：
+   * - 单条未命中/重名/格式非法不会连坐其他已命中成员，全部在结构化结果中独立回报；
+   * - 仅在真正需要按姓名扫群时才拉取群成员（纯 `ou_*` 名单直接跳过扫群，兼容纯私聊与重名场景）；
+   * - 仅在飞书 OpenAPI 权限不足/网络异常/分页异常/扫描超限时抛出错误，与「已读到成员但名字未命中」明确区分。
+   */
+  async resolveChatUsersByNamesDetailed(
+    inputNames: string[],
+    memberTypes: LarkChatMemberType[] = ['user']
+  ): Promise<LarkResolveChatUsersDetailedResult> {
+    const target = memberTypes.length === 1 && memberTypes[0] === 'bot' ? 'bot' : 'user';
+    const deduped = new Map<string, string>();
+    for (const raw of inputNames) {
+      const trimmed = String(raw).trim();
+      if (!trimmed) continue;
+      const key = normalizeLarkAllowlistEntryKey(trimmed);
+      if (!deduped.has(key)) deduped.set(key, trimmed);
+    }
+    const items = [...deduped.values()];
+    if (items.length > 50) throw new LarkServiceError('LARK_TOO_MANY_USER_NAMES', '一次最多解析 50 个成员条目', 400);
+    if (!items.length) {
+      return { resolved: [], entries: [], missing: [], ambiguous: [], scannedChats: 0, scannedMembers: 0, truncatedChats: [] };
+    }
+
+    const classified = items.map(input => ({ input, info: classifyLarkAllowlistEntry(input) }));
+    const needsGroupScan = classified.some(item => item.info.kind === 'name');
+    const scan = needsGroupScan
+      ? await this.scanVisibleChatMembers(memberTypes)
+      : {
+          scannedChats: 0,
+          truncatedChats: [] as string[],
+          byOpenId: new Map<string, { openId: string; name: string; memberType: LarkChatMemberType; chatNames: Set<string> }>(),
+          byNameKey: new Map<string, Map<string, { openId: string; name: string; chatNames: Set<string> }>>()
+        };
+
+    const resolvedMap = new Map<string, LarkResolvedUser>();
+    const entries: LarkAllowlistEntryResolution[] = [];
+    const missing: string[] = [];
+    const ambiguous: Array<{ name: string; candidates: LarkAllowlistCandidate[] }> = [];
+
+    for (const { input, info } of classified) {
+      if (info.kind === 'invalid') {
+        entries.push({
+          input,
+          status: 'invalid',
+          reason: formatLarkAllowlistInvalidReason(input, info.invalidReason ?? 'empty', 'zh-CN', target)
+        });
+        continue;
+      }
+      if (info.kind === 'open_id') {
+        const seen = scan.byOpenId.get(info.normalized);
+        const user: LarkResolvedUser = {
+          openId: info.normalized,
+          name: seen?.name || info.normalized
+        };
+        resolvedMap.set(user.openId, user);
+        entries.push({
+          input,
+          status: 'direct_open_id',
+          user,
+          ...(seen ? { chatNames: [...seen.chatNames] } : {})
+        });
+        continue;
+      }
+      const nameKey = normalizeLarkAllowlistNameKey(info.normalized);
+      const bucket = scan.byNameKey.get(nameKey);
+      if (!bucket || bucket.size === 0) {
+        missing.push(input);
+        entries.push({
+          input,
+          status: 'not_found',
+          reason: scan.scannedChats === 0
+            ? '机器人尚未加入任何群聊，无法按姓名查找；请拉入同群或改填 ou_ 开头的成员 ID'
+            : `已在 ${scan.scannedChats} 个群（${scan.byOpenId.size} 位成员）中查找，未匹配到该显示姓名`
+        });
+        continue;
+      }
+      if (bucket.size > 1) {
+        const candidates: LarkAllowlistCandidate[] = [...bucket.values()].map(item => ({
+          openId: item.openId,
+          name: item.name,
+          chatNames: [...item.chatNames]
+        }));
+        ambiguous.push({ name: input, candidates });
+        entries.push({
+          input,
+          status: 'ambiguous',
+          candidates,
+          reason: `匹配到 ${candidates.length} 位同名成员，请改选或直填 ou_ 开头 ID`
+        });
+        continue;
+      }
+      const only = [...bucket.values()][0]!;
+      const user: LarkResolvedUser = { openId: only.openId, name: only.name || input };
+      if (!resolvedMap.has(user.openId)) {
+        resolvedMap.set(user.openId, user);
+      }
+      entries.push({
+        input,
+        status: 'matched',
+        user,
+        chatNames: [...only.chatNames]
+      });
+    }
+
+    return {
+      resolved: [...resolvedMap.values()],
+      entries,
+      missing,
+      ambiguous,
+      scannedChats: scan.scannedChats,
+      scannedMembers: scan.byOpenId.size,
+      truncatedChats: scan.truncatedChats
+    };
+  }
+
+  async resolveChatUsersByNames(inputNames: string[], memberTypes: LarkChatMemberType[] = ['user']): Promise<LarkResolvedUser[]> {
+    const result = await this.resolveChatUsersByNamesDetailed(inputNames, memberTypes);
+    const invalidEntries = result.entries.filter(entry => entry.status === 'invalid');
+    if (invalidEntries.length) {
+      throw new LarkServiceError(
+        'INVALID_LARK_ALLOWLIST_ENTRY',
+        invalidEntries[0]!.reason ?? `白名单条目格式无效：${invalidEntries.map(entry => entry.input).join('、')}`,
+        400,
+        { invalid: invalidEntries.map(entry => entry.input) }
+      );
+    }
+    if (result.truncatedChats.length) {
+      throw new LarkServiceError(
+        'LARK_MEMBER_LIST_TRUNCATED',
+        `群“${result.truncatedChats[0]}”的成员列表被飞书安全策略截断，无法可靠解析姓名`,
+        409,
+        { truncatedChats: result.truncatedChats, scannedChats: result.scannedChats, scannedMembers: result.scannedMembers }
+      );
+    }
+    if (result.missing.length) {
+      throw new LarkServiceError(
+        'LARK_USER_NAME_NOT_FOUND',
+        result.scannedChats === 0
+          ? `机器人尚未加入任何群聊，无法按姓名找到成员：${result.missing.join('、')}`
+          : `已在 ${result.scannedChats} 个群中查找，找不到成员：${result.missing.join('、')}`,
+        409,
+        {
+          missing: result.missing,
+          ambiguous: result.ambiguous,
+          scannedChats: result.scannedChats,
+          scannedMembers: result.scannedMembers,
+          resolvedCount: result.resolved.length
+        }
+      );
+    }
+    if (result.ambiguous.length) {
+      throw new LarkServiceError(
+        'LARK_USER_NAME_AMBIGUOUS',
+        `以下姓名对应多个不同成员，无法安全选择：${result.ambiguous.map(item => item.name).join('、')}`,
+        409,
+        {
+          ambiguous: result.ambiguous,
+          scannedChats: result.scannedChats,
+          scannedMembers: result.scannedMembers,
+          resolvedCount: result.resolved.length
+        }
+      );
+    }
+    return result.resolved;
   }
 
   private normalizeMessageItem(item: any): LarkChatMessage | undefined {
