@@ -376,6 +376,10 @@ function mergeSessionUserEntries(
 
   if (!unemittedEntries.length) return eventEntries;
 
+  const isTerminalUnemitted = (entry: MergedTurnEntry) =>
+    entry.sequence === undefined
+    && (entry.taskStatus === 'completed' || entry.taskStatus === 'failed' || entry.taskStatus === 'interrupted');
+
   const combined = [...eventEntries, ...unemittedEntries];
   combined.sort((left, right) => {
     // 仍在排队等待执行的新任务排在已落事件的轮次之后；若两者都在排队则按创建时间排序。
@@ -389,6 +393,12 @@ function mergeSessionUserEntries(
     const rightMs = Date.parse(right.timestamp);
     if (Number.isFinite(leftMs) && Number.isFinite(rightMs) && leftMs !== rightMs) {
       return leftMs - rightMs;
+    }
+    // 同毫秒平局时，已终态且未落事件的历史任务不应压过同毫秒的已落事件或进行中轮次。
+    const leftTerminalUnemitted = isTerminalUnemitted(left);
+    const rightTerminalUnemitted = isTerminalUnemitted(right);
+    if (leftTerminalUnemitted !== rightTerminalUnemitted) {
+      return leftTerminalUnemitted ? -1 : 1;
     }
     return left.orderIndex - right.orderIndex;
   });

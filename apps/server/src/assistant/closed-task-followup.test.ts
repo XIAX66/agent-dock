@@ -35,6 +35,7 @@ import {
   isUserTextPaused
 } from './service.js';
 import { AssistantStore } from './store.js';
+import { analyzeSideSessionUserState } from './user-pause.js';
 
 const tempDirs: string[] = [];
 const activeServices: AssistantService[] = [];
@@ -925,7 +926,17 @@ describe('Issue #191: closed side-task direct user follow-up auto-reopen & silen
     expect(service.listTasks().length).toBe(taskCountBefore);
     expect(runtime.dispatch.mock.calls.length).toBe(dispatchesBeforePlain);
 
-    // 纯函数边界验证：无最新轮次或非人类触发返回 undefined
+    // 纯函数边界验证：无最新轮次或非人类触发返回 undefined；同毫秒内已终态未落事件历史任务不压过同毫秒已落事件进行中轮次
     expect(detectClosedTaskUserFollowUp({ closedAt: tClosed, sideUserState: { supersededByDirectUser: false } })).toBeUndefined();
+    const sameMsState = analyzeSideSessionUserState({
+      events: [
+        { id: 'ev_same_ms', sessionId: 'ses_tie', sequence: 2, type: 'text', timestamp: tClosed, data: { role: 'user', text: '同毫秒新一轮', taskId: 'rtask_new' } }
+      ],
+      tasks: [
+        { id: 'rtask_old_done', sessionId: 'ses_tie', prompt: '旧派活任务', status: 'completed', createdAt: tClosed, updatedAt: tClosed },
+        { id: 'rtask_new', sessionId: 'ses_tie', prompt: '同毫秒新一轮', status: 'running', createdAt: tClosed, updatedAt: tClosed }
+      ]
+    });
+    expect(sameMsState.latestTurnMarker).toBe('task:rtask_new');
   });
 });
