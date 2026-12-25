@@ -10,6 +10,7 @@ import { LarkServiceError, type LarkCardService, type LarkChat, type LarkChatMes
 export const larkRegexTriggersConfigKey = 'lark.regex_triggers.rules';
 export const larkRegexTriggerHitsConfigKey = 'lark.regex_triggers.hits';
 export const larkRegexTriggerThreadClaimsConfigKey = 'lark.regex_triggers.thread_claims';
+export const LARK_EXPLICIT_THREAD_CLAIM_RULE_ID = '__explicit_thread__';
 
 export const LARK_REGEX_MAX_PATTERN_LENGTH = 1_024;
 export const LARK_REGEX_MAX_TEXT_LENGTH = 8_000;
@@ -55,6 +56,8 @@ export interface LarkRegexTriggerRule {
   updatedAt: string;
 }
 
+export type LarkRegexThreadClaimOrigin = 'regex' | 'explicit';
+
 export interface LarkRegexThreadClaim {
   id: string;
   ruleId: string;
@@ -66,9 +69,24 @@ export interface LarkRegexThreadClaim {
   triggerMessageId: string;
   sessionId?: string;
   cardMessageId?: string;
+  /** 关联的监听器 groupKey（例如 `<chatId>:thread:<omt_*>`），用于 `every_match` 复用同话题队列与会话。 */
+  groupKey?: string;
+  /**
+   * 占位来源：
+   * - `regex`（默认/历史存量记录）：由正则触发创建，后续同话题显式 @ 需走 `continueRegexThread` 桥接；
+   * - `explicit`：由显式 @ / 自动建话题 / 侧聊等非正则话题参与同步登记，用于正则判重与复用而不劫持显式 @ 路由。
+   */
+  origin?: LarkRegexThreadClaimOrigin;
   status: 'pending' | 'triggered';
   claimedAt: string;
   updatedAt: string;
+}
+
+export interface LarkExistingThreadSession {
+  rootMessageId: string;
+  threadId?: string;
+  sessionId?: string;
+  groupKey?: string;
 }
 
 export interface LarkRegexTriggerRuleWithStats extends LarkRegexTriggerRule {
@@ -878,6 +896,12 @@ function normalizeThreadClaim(raw: unknown): LarkRegexThreadClaim | undefined {
   const triggerMessageId = String(item.triggerMessageId ?? '').trim();
   if (!ruleId || !botId || !chatId || !rootMessageId || !triggerMessageId) return undefined;
   const now = new Date().toISOString();
+  const groupKey = typeof item.groupKey === 'string' && item.groupKey.trim() ? item.groupKey.trim() : undefined;
+  const origin: LarkRegexThreadClaimOrigin | undefined = item.origin === 'explicit'
+    ? 'explicit'
+    : item.origin === 'regex'
+      ? 'regex'
+      : undefined;
   return {
     id: String(item.id ?? `${botId}:${chatId}:${rootMessageId}`).trim() || `${botId}:${chatId}:${rootMessageId}`,
     ruleId,
@@ -889,6 +913,8 @@ function normalizeThreadClaim(raw: unknown): LarkRegexThreadClaim | undefined {
     triggerMessageId,
     ...(item.sessionId ? { sessionId: String(item.sessionId).trim() } : {}),
     ...(item.cardMessageId ? { cardMessageId: String(item.cardMessageId).trim() } : {}),
+    ...(groupKey ? { groupKey } : {}),
+    ...(origin ? { origin } : {}),
     status: item.status === 'pending' ? 'pending' : 'triggered',
     claimedAt: String(item.claimedAt ?? now),
     updatedAt: String(item.updatedAt ?? now)
@@ -1008,7 +1034,12 @@ function claimMatchesThread(
   const threadId = query.threadId?.trim();
   const rootId = query.rootId?.trim();
   const messageId = query.messageId?.trim();
-  if (threadId && claim.threadId && claim.threadId === threadId) return true;
+  if (threadId && claim.threadId) return claim.threadId === threadId;
+  // 显式 @ / 自动建话题等非正则占位仅匹配真实话题内消息（必须携带 threadId），
+  // 避免群主消息流里的普通引用回复（仅有 rootId、无 threadId）被误当作话题内消息拦截或串会话。
+  if (claim.origin === 'explicit' && !threadId) {
+    return Boolean(messageId && (claim.rootMessageId === messageId || claim.triggerMessageId === messageId));
+  }
   if (rootId && (claim.rootMessageId === rootId || claim.triggerMessageId === rootId)) return true;
   if (messageId && (claim.rootMessageId === messageId || claim.triggerMessageId === messageId)) return true;
   return false;
@@ -1039,6 +1070,7 @@ export async function findLarkRegexThreadClaim(
     messageId?: string;
     includePending?: boolean;
     backfillThreadId?: boolean;
+    origin?: LarkRegexThreadClaimOrigin;
   }
 ): Promise<LarkRegexThreadClaim | undefined> {
   if (!repository) return undefined;
@@ -1051,6 +1083,7 @@ export async function findLarkRegexThreadClaim(
     const nowMs = Date.now();
     for (let i = claims.length - 1; i >= 0; i--) {
       const claim = claims[i]!;
+      if (query.origin && (claim.origin ?? 'regex') !== query.origin) continue;
       if (!query.includePending && claim.status !== 'triggered') continue;
       if (query.includePending && !isThreadClaimActive(claim, nowMs)) continue;
       if (claimMatchesThread(claim, query)) return { claim, index: i };
@@ -1096,11 +1129,14 @@ export async function finalizeLarkRegexThreadClaim(
     triggerMessageId: string;
     sessionId?: string;
     cardMessageId?: string;
+    groupKey?: string;
+    origin?: LarkRegexThreadClaimOrigin;
   }
 ): Promise<LarkRegexThreadClaim | undefined> {
   if (!repository) return undefined;
   const rootMessageId = input.rootMessageId.trim() || input.triggerMessageId.trim();
   const threadId = input.threadId?.trim() || undefined;
+  const groupKey = input.groupKey?.trim() || undefined;
   const claimId = input.claimId?.trim() || `${input.botId}:${input.chatId}:${rootMessageId}`;
   return runWithThreadClaimLock(`${input.botId}:${input.chatId}`, async () => {
     for (let attempt = 0; attempt < 5; attempt++) {
@@ -1117,17 +1153,28 @@ export async function finalizeLarkRegexThreadClaim(
         })
       );
       const existing = index >= 0 ? claims[index]! : undefined;
+      const preserveExistingThreadBinding = existing?.replyMode === 'thread' && input.replyMode === 'main';
+      const resolvedOrigin: LarkRegexThreadClaimOrigin | undefined = existing
+        ? existing.origin
+        : input.origin;
+      const resolvedGroupKey = existing?.groupKey || groupKey;
       const finalized: LarkRegexThreadClaim = {
         id: existing?.id ?? claimId,
         ruleId: existing?.ruleId ?? input.ruleId,
         botId: input.botId,
         chatId: input.chatId,
-        replyMode: input.replyMode,
+        replyMode: preserveExistingThreadBinding ? 'thread' : input.replyMode,
         rootMessageId: existing?.rootMessageId ?? rootMessageId,
         ...((threadId || existing?.threadId) ? { threadId: threadId || existing?.threadId } : {}),
         triggerMessageId: existing?.triggerMessageId ?? input.triggerMessageId,
-        ...((input.sessionId || existing?.sessionId) ? { sessionId: input.sessionId || existing?.sessionId } : {}),
-        ...((input.cardMessageId || existing?.cardMessageId) ? { cardMessageId: input.cardMessageId || existing?.cardMessageId } : {}),
+        ...(preserveExistingThreadBinding
+          ? (existing?.sessionId ? { sessionId: existing.sessionId } : {})
+          : ((input.sessionId || existing?.sessionId) ? { sessionId: input.sessionId || existing?.sessionId } : {})),
+        ...(preserveExistingThreadBinding
+          ? (existing?.cardMessageId ? { cardMessageId: existing.cardMessageId } : {})
+          : ((input.cardMessageId || existing?.cardMessageId) ? { cardMessageId: input.cardMessageId || existing?.cardMessageId } : {})),
+        ...(resolvedGroupKey ? { groupKey: resolvedGroupKey } : {}),
+        ...(resolvedOrigin ? { origin: resolvedOrigin } : {}),
         status: 'triggered',
         claimedAt: existing?.claimedAt ?? now,
         updatedAt: now
@@ -1138,6 +1185,143 @@ export async function finalizeLarkRegexThreadClaim(
       if (await writeThreadClaimsState(repository, raw, next)) return finalized;
     }
     return undefined;
+  });
+}
+
+async function hasLarkRegexRulesForChat(
+  repository: ConfigRepository | undefined,
+  botId: string,
+  chatId: string
+): Promise<boolean> {
+  if (!repository) return false;
+  const rules = await readLarkRegexTriggerRules(repository);
+  return rules.some(rule => rule.botId === botId && rule.chatId === chatId);
+}
+
+/**
+ * 为显式 @ / 自动建话题 / 侧聊等非正则话题参与预占 `origin: 'explicit'` 的 pending 记录，
+ * 防止在建会话前同话题内到达的未 @ 消息被正则规则并发误二次唤起；
+ * 仅在当前 `(botId, chatId)` 配置了正则规则时落库，避免无关群聊写入账本。
+ */
+export async function reserveExplicitLarkThreadClaim(
+  repository: ConfigRepository | undefined,
+  input: {
+    botId: string;
+    chatId: string;
+    rootMessageId: string;
+    threadId?: string;
+    triggerMessageId: string;
+    groupKey?: string;
+  }
+): Promise<{ claim: LarkRegexThreadClaim; reserved: boolean } | undefined> {
+  if (!repository) return undefined;
+  if (!(await hasLarkRegexRulesForChat(repository, input.botId, input.chatId))) return undefined;
+  const rootMessageId = input.rootMessageId.trim() || input.triggerMessageId.trim();
+  const threadId = input.threadId?.trim() || undefined;
+  const groupKey = input.groupKey?.trim() || undefined;
+  const claimAnchor = rootMessageId || threadId || input.triggerMessageId.trim();
+  const claimId = `explicit:${input.botId}:${input.chatId}:${claimAnchor}`;
+  return runWithThreadClaimLock(`${input.botId}:${input.chatId}`, async () => {
+    for (let attempt = 0; attempt < 5; attempt++) {
+      const { raw, claims } = await readThreadClaimsState(repository);
+      const nowMs = Date.now();
+      const nowIso = new Date(nowMs).toISOString();
+      let existingIndex = -1;
+      for (let i = claims.length - 1; i >= 0; i--) {
+        const claim = claims[i]!;
+        if (
+          isThreadClaimActive(claim, nowMs)
+          && (claim.id === claimId
+            || claimMatchesThread(claim, {
+              botId: input.botId,
+              chatId: input.chatId,
+              ...(threadId ? { threadId } : {}),
+              rootId: rootMessageId,
+              messageId: input.triggerMessageId
+            }))
+        ) {
+          existingIndex = i;
+          break;
+        }
+      }
+      if (existingIndex >= 0) {
+        const existing = claims[existingIndex]!;
+        const needBackfill = Boolean((threadId && !existing.threadId) || (groupKey && !existing.groupKey));
+        if (!needBackfill) return { claim: existing, reserved: false };
+        const updated: LarkRegexThreadClaim = {
+          ...existing,
+          ...(threadId && !existing.threadId ? { threadId } : {}),
+          ...(groupKey && !existing.groupKey ? { groupKey } : {}),
+          updatedAt: nowIso
+        };
+        const next = [...claims];
+        next[existingIndex] = updated;
+        if (await writeThreadClaimsState(repository, raw, next)) return { claim: updated, reserved: false };
+        continue;
+      }
+
+      const claim: LarkRegexThreadClaim = {
+        id: claimId,
+        ruleId: LARK_EXPLICIT_THREAD_CLAIM_RULE_ID,
+        botId: input.botId,
+        chatId: input.chatId,
+        replyMode: 'thread',
+        rootMessageId,
+        ...(threadId ? { threadId } : {}),
+        triggerMessageId: input.triggerMessageId,
+        ...(groupKey ? { groupKey } : {}),
+        origin: 'explicit',
+        status: 'pending',
+        claimedAt: nowIso,
+        updatedAt: nowIso
+      };
+      const cleaned = claims.filter(item => item.id !== claim.id || isThreadClaimActive(item, nowMs));
+      if (await writeThreadClaimsState(repository, raw, [...cleaned, claim])) {
+        return { claim, reserved: true };
+      }
+    }
+    return undefined;
+  });
+}
+
+/**
+ * 显式 @ / 自动建话题 / 侧聊等非正则路径在话题中成功创建或回复会话后，
+ * 同步将 `origin: 'explicit'` 占位固化为 `triggered` 并绑定会话，使正则 `first_only` 可靠抑制、
+ * `every_match` 复用同一会话而不另开孤立会话。
+ */
+export async function finalizeExplicitLarkThreadClaim(
+  repository: ConfigRepository | undefined,
+  input: {
+    claimId?: string;
+    botId: string;
+    chatId: string;
+    rootMessageId: string;
+    threadId?: string;
+    triggerMessageId: string;
+    sessionId?: string;
+    cardMessageId?: string;
+    groupKey?: string;
+  }
+): Promise<LarkRegexThreadClaim | undefined> {
+  if (!repository) return undefined;
+  if (!(await hasLarkRegexRulesForChat(repository, input.botId, input.chatId))) return undefined;
+  const rootMessageId = input.rootMessageId.trim() || input.triggerMessageId.trim();
+  const threadId = input.threadId?.trim() || undefined;
+  const claimAnchor = rootMessageId || threadId || input.triggerMessageId.trim();
+  const claimId = input.claimId?.trim() || `explicit:${input.botId}:${input.chatId}:${claimAnchor}`;
+  return finalizeLarkRegexThreadClaim(repository, {
+    claimId,
+    ruleId: LARK_EXPLICIT_THREAD_CLAIM_RULE_ID,
+    botId: input.botId,
+    chatId: input.chatId,
+    replyMode: 'thread',
+    rootMessageId,
+    ...(threadId ? { threadId } : {}),
+    triggerMessageId: input.triggerMessageId,
+    ...(input.sessionId ? { sessionId: input.sessionId } : {}),
+    ...(input.cardMessageId ? { cardMessageId: input.cardMessageId } : {}),
+    ...(input.groupKey ? { groupKey: input.groupKey } : {}),
+    origin: 'explicit'
   });
 }
 
@@ -1458,6 +1642,11 @@ export interface RealtimeRegexMatchInput {
   threadId?: string;
   rootId?: string;
   isSelfBot?: boolean;
+  /**
+   * 当 `thread_claims` 未命中时（例如升级前的存量显式 @ 话题、规则新增前已开启的话题、自动建话题或侧聊），
+   * 兜底查询同机器人同群同话题是否已存在历史会话，避免误二次唤起或另开第二个独立会话。
+   */
+  resolveExistingThreadSession?: () => Promise<LarkExistingThreadSession | undefined>;
   onSenderSkipped?: (info: {
     rule: LarkRegexTriggerRule;
     reason: 'sender_not_in_rule_allowlist';
@@ -1510,6 +1699,8 @@ export async function findMatchingRealtimeRegexTrigger(
     }
   }
 
+  let resolvedExistingThreadLoaded = false;
+  let resolvedExistingThread: LarkExistingThreadSession | undefined;
   for (const rule of candidates) {
     if (rule.ignoreBotMessages && isBotSender) continue;
     if (senderOpenId && rule.ignoredSenderIds.includes(senderOpenId)) continue;
@@ -1521,11 +1712,18 @@ export async function findMatchingRealtimeRegexTrigger(
         input.onSenderSkipped?.({ rule, reason: 'sender_not_in_rule_allowlist', matchedText: match.matchedText });
         continue;
       }
+      if (!existingThreadClaim && input.resolveExistingThreadSession && !resolvedExistingThreadLoaded) {
+        resolvedExistingThreadLoaded = true;
+        resolvedExistingThread = await input.resolveExistingThreadSession();
+      }
+      const hasExistingThread = Boolean(existingThreadClaim || resolvedExistingThread);
+      if (rule.threadTriggerPolicy !== 'every_match' && hasExistingThread) continue;
+      const existingSessionId = existingThreadClaim?.sessionId || resolvedExistingThread?.sessionId;
       return {
         rule,
         matchedText: match.matchedText,
         matches: match.matches,
-        ...(existingThreadClaim?.sessionId ? { existingSessionId: existingThreadClaim.sessionId } : {})
+        ...(existingSessionId ? { existingSessionId } : {})
       };
     }
   }
@@ -1573,6 +1771,8 @@ export async function claimRealtimeLarkRegexTrigger(
   const threadId = input.threadId?.trim() || undefined;
   const rootId = input.rootId?.trim() || undefined;
   const rootMessageId = rootId || input.messageId;
+  let resolvedExistingThreadLoaded = false;
+  let resolvedExistingThread: LarkExistingThreadSession | undefined;
 
   return runWithThreadClaimLock(`${input.botId}:${input.chatId}`, async () => {
     for (let attempt = 0; attempt < 5; attempt++) {
@@ -1596,10 +1796,41 @@ export async function claimRealtimeLarkRegexTrigger(
           break;
         }
       }
-      const existingClaim = existingIndex >= 0 ? claims[existingIndex]! : undefined;
+      let existingClaim = existingIndex >= 0 ? claims[existingIndex]! : undefined;
+      let backfilledExplicitClaim: LarkRegexThreadClaim | undefined;
+
+      // thread_claims 未命中时兜底查已有话题会话（如存量显式 @ 话题），并在锁内回填 explicit 占位
+      if (!existingClaim && input.resolveExistingThreadSession) {
+        if (!resolvedExistingThreadLoaded) {
+          resolvedExistingThreadLoaded = true;
+          resolvedExistingThread = await input.resolveExistingThreadSession();
+        }
+        if (resolvedExistingThread) {
+          const backfilledRootId = resolvedExistingThread.rootMessageId.trim() || rootMessageId;
+          const backfilledThreadId = threadId || resolvedExistingThread.threadId?.trim() || undefined;
+          const backfilledAnchor = resolvedExistingThread.rootMessageId.trim() || backfilledThreadId || rootMessageId;
+          backfilledExplicitClaim = {
+            id: `explicit:${input.botId}:${input.chatId}:${backfilledAnchor}`,
+            ruleId: LARK_EXPLICIT_THREAD_CLAIM_RULE_ID,
+            botId: input.botId,
+            chatId: input.chatId,
+            replyMode: 'thread',
+            rootMessageId: backfilledRootId,
+            ...(backfilledThreadId ? { threadId: backfilledThreadId } : {}),
+            triggerMessageId: backfilledRootId,
+            ...(resolvedExistingThread.sessionId ? { sessionId: resolvedExistingThread.sessionId } : {}),
+            ...(resolvedExistingThread.groupKey ? { groupKey: resolvedExistingThread.groupKey } : {}),
+            origin: 'explicit',
+            status: 'triggered',
+            claimedAt: nowIso,
+            updatedAt: nowIso
+          };
+          existingClaim = backfilledExplicitClaim;
+        }
+      }
 
       // 如果已有同话题记录且此前未记录 threadId（首条根消息无 threadId，后续回复带了 threadId），顺便回填
-      const needThreadBackfill = Boolean(existingClaim && threadId && !existingClaim.threadId);
+      const needThreadBackfill = Boolean(existingClaim && !backfilledExplicitClaim && threadId && !existingClaim.threadId);
 
       // 按规则顺序找第一条允许触发的规则
       const chosen = matchedCandidates.find(item =>
@@ -1607,17 +1838,24 @@ export async function claimRealtimeLarkRegexTrigger(
       );
 
       if (!chosen) {
-        if (needThreadBackfill && existingClaim) {
+        if (backfilledExplicitClaim) {
+          const cleaned = claims.filter(item => item.id !== backfilledExplicitClaim.id || isThreadClaimActive(item, nowMs));
+          if (!(await writeThreadClaimsState(repository, raw, [...cleaned, backfilledExplicitClaim]))) continue;
+        } else if (needThreadBackfill && existingClaim) {
           const next = [...claims];
           next[existingIndex] = { ...existingClaim, threadId, updatedAt: nowIso };
-          await writeThreadClaimsState(repository, raw, next);
+          if (!(await writeThreadClaimsState(repository, raw, next))) continue;
         }
         return undefined;
       }
 
       if (existingClaim) {
         let updatedClaim = existingClaim;
-        if (needThreadBackfill) {
+        if (backfilledExplicitClaim) {
+          const cleaned = claims.filter(item => item.id !== backfilledExplicitClaim.id || isThreadClaimActive(item, nowMs));
+          if (!(await writeThreadClaimsState(repository, raw, [...cleaned, backfilledExplicitClaim]))) continue;
+          updatedClaim = backfilledExplicitClaim;
+        } else if (needThreadBackfill) {
           updatedClaim = { ...existingClaim, threadId, updatedAt: nowIso };
           const next = [...claims];
           next[existingIndex] = updatedClaim;

@@ -93,12 +93,15 @@ import {
   buildRegexTriggerPrompt,
   claimRealtimeLarkRegexTrigger,
   effectiveRegexRateLimitMaxPerMinute,
+  finalizeExplicitLarkThreadClaim,
   finalizeLarkRegexThreadClaim,
   findLarkRegexThreadClaim,
   LarkRegexRateLimiter,
   normalizeSenderPolicy,
   recordLarkRegexTriggerHit,
   releaseLarkRegexThreadClaim,
+  reserveExplicitLarkThreadClaim,
+  type LarkExistingThreadSession,
   type LarkRegexReplyMode,
   type LarkRegexSenderPolicy,
   type LarkRegexTriggerHitType
@@ -353,6 +356,17 @@ type LarkTask = {
   };
   /** 实时群聊正则命中但被发送人策略或防刷限流拦截：静默跳过，不贴表情、不发拒信、不写触发账本并释放 pending 占位。 */
   silentSkip?: boolean;
+  /** 显式 @ / 自动建话题 / 侧聊等非正则路径在话题中预占的去重占位，用于在建会话后固化或在未建会话失败时释放。 */
+  explicitThreadClaim?: {
+    claimId: string;
+    rootMessageId: string;
+    reserved: boolean;
+    groupKey?: string;
+  };
+  /** 显式 @ 续聊既有的正则话题（反向路径，保留原 `regex` 占位来源不改写）。 */
+  continueRegexThread?: boolean;
+  /** 正则 `every_match` 命中已有话题会话时需复用的既有会话 ID（避免把 `boundSessionId` 永久钉死在普通 `thread:*` 分组上）。 */
+  regexExistingSessionId?: string;
   /** 命中飞书智能值守（Watch）规则时的派发上下文。 */
   watchTrigger?: WatchIncomingDispatchPlan & { messagePreview: string; senderName?: string };
   /** 值守 Case 会话的额度感知与 429 自动热备上下文（与侧边任务共用同一解析和熔断器）。 */
@@ -2893,6 +2907,111 @@ export class LarkMessageCoordinator {
     return undefined;
   }
 
+  /**
+   * 兜底查询当前群聊话题是否已存在本机器人的既有会话（覆盖升级前的存量显式 @ 话题、
+   * 规则新增前已开启的话题、自动建话题及侧聊等场景），仅在入站消息携带真实 `threadId` 时生效，
+   * 绝不把群主消息流里的普通引用回复误判为话题内消息，且绝不向正则触发暴露 `assistant-main` 主会话。
+   */
+  private async resolveExistingGroupThreadSession(
+    config: StoredLarkConfig,
+    event: Pick<LarkMessageEvent, 'chatId' | 'threadId' | 'rootId'>,
+    existingSideThread?: { key: string; sessionId: string }
+  ): Promise<LarkExistingThreadSession | undefined> {
+    const threadId = event.threadId?.trim();
+    if (!threadId) return undefined;
+    const rootId = event.rootId?.trim() || undefined;
+    const defaultRootMessageId = rootId || threadId;
+
+    const inspectReusableSessionId = async (sessionId: string): Promise<string | undefined> => {
+      const session = await this.runtime.getSession(sessionId).catch(() => undefined);
+      if (!session) return undefined;
+      if (session.source === 'assistant-main' || session.archivedAt || ['failed', 'stopped'].includes(session.state)) {
+        return undefined;
+      }
+      return session.id;
+    };
+
+    // 1. 内存分组：`oc_*:thread:<omt_*>`（普通群/话题群显式 @ 建会话后即驻留于此）
+    const threadGroupKey = `${event.chatId}:thread:${threadId}`;
+    const threadGroup = this.groups.get(threadGroupKey);
+    const inMemorySessionId = threadGroup?.boundSessionId ?? threadGroup?.sessionId;
+    if (inMemorySessionId) {
+      const reusableSessionId = await inspectReusableSessionId(inMemorySessionId);
+      return {
+        rootMessageId: defaultRootMessageId,
+        threadId,
+        groupKey: threadGroupKey,
+        ...(reusableSessionId ? { sessionId: reusableSessionId } : {})
+      };
+    }
+
+    // 2. 自动建话题映射（Issue #165，`groupMainReplyMode: 'thread'`，覆盖内存与持久化 cardMappings）
+    const autoMainBinding = await this.lookupAutoMainThread(config.appId, event);
+    if (autoMainBinding?.sessionId) {
+      const reusableSessionId = await inspectReusableSessionId(autoMainBinding.sessionId);
+      return {
+        rootMessageId: autoMainBinding.rootMessageId,
+        threadId,
+        groupKey: `${event.chatId}:main-thread:${autoMainBinding.rootMessageId}`,
+        ...(reusableSessionId ? { sessionId: reusableSessionId } : {})
+      };
+    }
+
+    // 3. 侧聊话题映射（`/btw`，按当前 botId 隔离）
+    if (existingSideThread?.sessionId && (existingSideThread.key === threadId || (rootId && existingSideThread.key === rootId))) {
+      const reusableSessionId = await inspectReusableSessionId(existingSideThread.sessionId);
+      return {
+        rootMessageId: rootId || existingSideThread.key,
+        threadId,
+        groupKey: `side-chat:${event.chatId}:${existingSideThread.key}`,
+        ...(reusableSessionId ? { sessionId: reusableSessionId } : {})
+      };
+    }
+
+    // 4. 持久化运行时会话（跨重启 / 升级前存量显式 @ 话题零迁移盲区，严格按 botId + chatId + threadId/rootId 隔离）
+    if (this.runtime.listSessions) {
+      const threadSourceId = larkSourceId(config, event.chatId, 'group', `thread:${threadId}`);
+      const mainThreadSourceId = rootId ? larkSourceId(config, event.chatId, 'group', `main-thread:${rootId}`) : undefined;
+      const regexThreadSourceId = rootId ? larkSourceId(config, event.chatId, 'group', `regex-thread:${rootId}`) : undefined;
+      const sessions = await this.runtime.listSessions().catch(() => []);
+      const groupKeyForSession = (session: Session): string | undefined => {
+        if (session.sourceId === threadSourceId) return threadGroupKey;
+        if (mainThreadSourceId && session.sourceId === mainThreadSourceId && rootId) return `${event.chatId}:main-thread:${rootId}`;
+        if (regexThreadSourceId && session.sourceId === regexThreadSourceId && rootId) return `${event.chatId}:regex-thread:${rootId}`;
+        return undefined;
+      };
+      const matchesTopicSession = (session: Session): boolean =>
+        session.source === 'lark' && Boolean(groupKeyForSession(session));
+
+      const reversed = [...sessions].reverse();
+      const usableMatch = reversed.find(item =>
+        matchesTopicSession(item)
+        && !item.archivedAt
+        && !['failed', 'stopped'].includes(item.state)
+      );
+      if (usableMatch) {
+        const matchedGroupKey = groupKeyForSession(usableMatch);
+        return {
+          rootMessageId: defaultRootMessageId,
+          threadId,
+          sessionId: usableMatch.id,
+          ...(matchedGroupKey ? { groupKey: matchedGroupKey } : {})
+        };
+      }
+      const historicalMatch = reversed.find(matchesTopicSession);
+      if (historicalMatch) {
+        const matchedGroupKey = groupKeyForSession(historicalMatch);
+        return {
+          rootMessageId: defaultRootMessageId,
+          threadId,
+          ...(matchedGroupKey ? { groupKey: matchedGroupKey } : {})
+        };
+      }
+    }
+
+    return undefined;
+  }
+
   private async saveAutoMainThread(appId: string, keys: string[], binding: AutoMainThreadBinding) {
     const uniqueKeys = [...new Set(keys.map(key => key.trim()).filter(Boolean))];
     for (const key of uniqueKeys) {
@@ -3077,6 +3196,7 @@ export class LarkMessageCoordinator {
             ...(event.threadId ? { threadId: event.threadId } : {}),
             ...(event.rootId ? { rootId: event.rootId } : {}),
             isSelfBot,
+            resolveExistingThreadSession: () => this.resolveExistingGroupThreadSession(config, event, existingSideThread),
             onSenderSkipped: skipped => {
               this.log.info(
                 {
@@ -3274,7 +3394,8 @@ export class LarkMessageCoordinator {
           ...(event.threadId?.trim() ? { threadId: event.threadId.trim() } : {}),
           ...(event.rootId?.trim() ? { rootId: event.rootId.trim() } : {}),
           includePending: true,
-          backfillThreadId: true
+          backfillThreadId: true,
+          origin: 'regex'
         })
       : undefined;
     const continueRegexThread = existingRegexThread?.replyMode === 'thread' ? existingRegexThread : undefined;
@@ -3282,9 +3403,16 @@ export class LarkMessageCoordinator {
     const matchedRegexRootId = matchedRegex
       ? (matchedRegex.claim?.rootMessageId || event.rootId?.trim() || event.messageId)
       : undefined;
+    const reuseExplicitGroupKey = matchedRegex?.rule.replyMode === 'thread'
+      && matchedRegex.claim?.origin === 'explicit'
+      && matchedRegex.claim.groupKey
+      && !matchedRegex.claim.groupKey.includes(':turn:')
+      && !matchedRegex.claim.groupKey.endsWith(':handover')
+      ? matchedRegex.claim.groupKey
+      : undefined;
     const regexGroupKey = matchedRegex
       ? (matchedRegex.rule.replyMode === 'thread'
-          ? `${event.chatId}:regex-thread:${matchedRegexRootId}`
+          ? (reuseExplicitGroupKey ?? `${event.chatId}:regex-thread:${matchedRegexRootId}`)
           : mainGroupKey)
       : continueRegexThread
         ? `${event.chatId}:regex-thread:${continueRegexThread.rootMessageId}`
@@ -3352,6 +3480,41 @@ export class LarkMessageCoordinator {
     const groupKey = isSideChat
       ? `side-chat:${event.chatId}:${existingSideThread ? existingSideThread.key : triggerRootId}`
       : (watchGroupKey ?? regexGroupKey ?? (resolvedHandover ? `${event.chatId}:handover` : (autoMainThreadGroupKey ?? mainGroupKey)));
+    const knownExplicitThreadTurn = !matchedRegex
+      && !continueRegexThread
+      && event.chatType === 'group'
+      && Boolean(this.configRepository)
+      && Boolean(event.threadId?.trim() || isSideChat || autoMainReplyThread || matchedWatch?.rule.reply === 'thread');
+    const explicitThreadRootId = autoMainThreadRootId
+      || (event.threadId?.trim() ? (event.rootId?.trim() || event.messageId) : event.messageId);
+    const shareableExplicitGroupKey = !resolvedHandover
+      && !groupKey.includes(':turn:')
+      && !groupKey.endsWith(':handover')
+      ? groupKey
+      : undefined;
+    let explicitThreadClaim: LarkTask['explicitThreadClaim'];
+    if (knownExplicitThreadTurn && this.configRepository) {
+      try {
+        const reservation = await reserveExplicitLarkThreadClaim(this.configRepository, {
+          botId: config.appId,
+          chatId: event.chatId,
+          rootMessageId: explicitThreadRootId,
+          ...(event.threadId?.trim() ? { threadId: event.threadId.trim() } : {}),
+          triggerMessageId: event.messageId,
+          ...(shareableExplicitGroupKey ? { groupKey: shareableExplicitGroupKey } : {})
+        });
+        if (reservation) {
+          explicitThreadClaim = {
+            claimId: reservation.claim.id,
+            rootMessageId: reservation.claim.rootMessageId,
+            reserved: reservation.reserved,
+            ...(shareableExplicitGroupKey ? { groupKey: shareableExplicitGroupKey } : {})
+          };
+        }
+      } catch (error) {
+        this.log.warn({ error, messageId: event.messageId, chatId: event.chatId, appId: config.appId }, '预占飞书显式话题去重占位失败');
+      }
+    }
     const group = this.groups.get(groupKey) ?? { tail: Promise.resolve() };
     if (existingSideThread) {
       group.boundSessionId = existingSideThread.sessionId;
@@ -3363,8 +3526,6 @@ export class LarkMessageCoordinator {
       group.boundSessionId = matchedWatch.rule.fixedSessionId;
     } else if (continueRegexThread?.sessionId) {
       group.boundSessionId = continueRegexThread.sessionId;
-    } else if (matchedRegex?.existingSessionId && matchedRegex.rule.replyMode === 'thread') {
-      group.boundSessionId = matchedRegex.existingSessionId;
     } else if (resolvedHandover) {
       if (group.boundSessionId !== resolvedHandover.sessionId) {
         group.boundSessionId = resolvedHandover.sessionId;
@@ -3399,6 +3560,11 @@ export class LarkMessageCoordinator {
       ...(existingAutoMainThread?.sessionId ? { preferredSessionId: existingAutoMainThread.sessionId } : {}),
       ...(existingAutoMainThread?.configKey ? { preferredSessionConfigKey: existingAutoMainThread.configKey } : {}),
       ...(handoverForceMainThread ? { handoverForceMainThread: true } : {}),
+      ...(explicitThreadClaim ? { explicitThreadClaim } : {}),
+      ...(continueRegexThread ? { continueRegexThread: true } : {}),
+      ...(matchedRegex?.existingSessionId && matchedRegex.rule.replyMode === 'thread'
+        ? { regexExistingSessionId: matchedRegex.existingSessionId }
+        : {}),
       ...(matchedWatch ? {
         watchTrigger: matchedWatch,
         ...(matchedWatch.rule.ackEmoji?.trim() ? { skipReaction: true } : {})
@@ -3605,6 +3771,34 @@ export class LarkMessageCoordinator {
           });
         }
       }
+      if (!task.regexTrigger && !task.continueRegexThread && event.chatType === 'group' && this.configRepository) {
+        if (task.explicitThreadClaim && !task.sessionId) {
+          if (task.explicitThreadClaim.reserved) {
+            await releaseLarkRegexThreadClaim(this.configRepository, {
+              botId: config.appId,
+              chatId: event.chatId,
+              claimId: task.explicitThreadClaim.claimId,
+              triggerMessageId: event.messageId
+            });
+          }
+        } else if (task.sessionId && (task.explicitThreadClaim || event.threadId?.trim())) {
+          const reusableSessionId = task.sessionSource !== 'assistant-main' ? task.sessionId : undefined;
+          const resolvedRootId = task.explicitThreadClaim?.rootMessageId
+            || task.autoMainThreadRootId
+            || (event.threadId?.trim() ? (event.rootId?.trim() || event.messageId) : event.messageId);
+          await finalizeExplicitLarkThreadClaim(this.configRepository, {
+            ...(task.explicitThreadClaim?.claimId ? { claimId: task.explicitThreadClaim.claimId } : {}),
+            botId: config.appId,
+            chatId: event.chatId,
+            rootMessageId: resolvedRootId,
+            ...(event.threadId?.trim() ? { threadId: event.threadId.trim() } : {}),
+            triggerMessageId: event.messageId,
+            ...(reusableSessionId ? { sessionId: reusableSessionId } : {}),
+            ...(task.cardMessageId ? { cardMessageId: task.cardMessageId } : {}),
+            ...(task.explicitThreadClaim?.groupKey ? { groupKey: task.explicitThreadClaim.groupKey } : {})
+          });
+        }
+      }
     }).catch(error => {
       if (task.watchTrigger) {
         task.watchTrigger.releaseSlot();
@@ -3614,6 +3808,14 @@ export class LarkMessageCoordinator {
           botId: config.appId,
           chatId: event.chatId,
           claimId: task.regexTrigger.claimId,
+          triggerMessageId: event.messageId
+        });
+      }
+      if (task.explicitThreadClaim?.reserved && !task.sessionId) {
+        void releaseLarkRegexThreadClaim(this.configRepository, {
+          botId: config.appId,
+          chatId: event.chatId,
+          claimId: task.explicitThreadClaim.claimId,
           triggerMessageId: event.messageId
         });
       }
@@ -6135,6 +6337,7 @@ export class LarkMessageCoordinator {
       overrideTarget?: { agentId: string; model?: string; reasoningEffort?: string };
       preferredSessionId?: string;
       preferredSessionConfigKey?: string;
+      regexExistingSessionId?: string;
     } = {}
   ) {
     // 托管群优先：这个群就是某个已存在会话的入口，不再按 sourceId 新建/复用，也不因配置变更换会话。
@@ -6269,6 +6472,22 @@ export class LarkMessageCoordinator {
       }
       group.sessionId = undefined;
       group.sessionConfigKey = undefined;
+    }
+    if (!isPerTurn && !group.sessionId && options.regexExistingSessionId) {
+      const reused = await this.runtime.getSession(options.regexExistingSessionId).catch(() => undefined);
+      const reusedUsable = Boolean(
+        reused
+        && reused.source !== 'assistant-main'
+        && !reused.archivedAt
+        && !['failed', 'stopped'].includes(reused.state)
+      );
+      if (reused && reusedUsable) {
+        group.sessionId = reused.id;
+        group.sessionConfigKey = configKey;
+        this.log.info({ sessionId: reused.id, appId: config.appId, chatId }, '复用话题已有会话（正则 every_match）');
+        if (reused.permissionMode !== 'full-trust' && this.runtime.setPermissionMode) return this.runtime.setPermissionMode(reused.id, 'full-trust');
+        return reused;
+      }
     }
     if (!isPerTurn && !group.sessionId && options.preferredSessionId) {
       const preferred = await this.runtime.getSession(options.preferredSessionId).catch(() => undefined);
@@ -7012,7 +7231,8 @@ export class LarkMessageCoordinator {
               allowMainRoute,
               ...(task.watchFailover ? { overrideTarget: task.watchFailover.currentTarget } : {}),
               ...(task.preferredSessionId ? { preferredSessionId: task.preferredSessionId } : {}),
-              ...(task.preferredSessionConfigKey ? { preferredSessionConfigKey: task.preferredSessionConfigKey } : {})
+              ...(task.preferredSessionConfigKey ? { preferredSessionConfigKey: task.preferredSessionConfigKey } : {}),
+              ...(task.regexExistingSessionId ? { regexExistingSessionId: task.regexExistingSessionId } : {})
             }
           );
     }
@@ -7053,6 +7273,27 @@ export class LarkMessageCoordinator {
         ...(event.threadId?.trim() ? { threadId: event.threadId.trim() } : {}),
         triggerMessageId: event.messageId,
         sessionId: session.id
+      }).catch(() => undefined);
+    } else if (
+      !task.continueRegexThread
+      && event.chatType === 'group'
+      && this.configRepository
+      && (task.explicitThreadClaim || event.threadId?.trim() || task.autoMainThreadRootId || task.sideChat || task.watchTrigger?.rule.reply === 'thread')
+    ) {
+      const explicitRootId = task.explicitThreadClaim?.rootMessageId
+        || task.autoMainThreadRootId
+        || (event.threadId?.trim() ? (event.rootId?.trim() || event.messageId) : event.messageId);
+      const explicitThreadId = event.threadId?.trim() || undefined;
+      const reusableSessionId = session.source !== 'assistant-main' ? session.id : undefined;
+      await finalizeExplicitLarkThreadClaim(this.configRepository, {
+        ...(task.explicitThreadClaim?.claimId ? { claimId: task.explicitThreadClaim.claimId } : {}),
+        botId: config.appId,
+        chatId: event.chatId,
+        rootMessageId: explicitRootId,
+        ...(explicitThreadId ? { threadId: explicitThreadId } : {}),
+        triggerMessageId: event.messageId,
+        ...(reusableSessionId ? { sessionId: reusableSessionId } : {}),
+        ...(task.explicitThreadClaim?.groupKey ? { groupKey: task.explicitThreadClaim.groupKey } : {})
       }).catch(() => undefined);
     }
     if (explicitInitiator) {
@@ -7221,6 +7462,33 @@ export class LarkMessageCoordinator {
           [task.autoMainThreadRootId, ...(sentRootId ? [sentRootId] : []), ...(resolvedThread ? [resolvedThread] : [])],
           binding
         );
+      }
+      if (
+        !task.regexTrigger
+        && !task.continueRegexThread
+        && task.sessionId
+        && event.chatType === 'group'
+        && this.configRepository
+        && (sentThreadId || sentRootId)
+      ) {
+        const resolvedThread = sentThreadId || event.threadId?.trim() || undefined;
+        const explicitRootId = task.explicitThreadClaim?.rootMessageId
+          || task.autoMainThreadRootId
+          || sentRootId
+          || event.rootId?.trim()
+          || event.messageId;
+        const reusableSessionId = task.sessionSource !== 'assistant-main' ? task.sessionId : undefined;
+        void finalizeExplicitLarkThreadClaim(this.configRepository, {
+          ...(task.explicitThreadClaim?.claimId ? { claimId: task.explicitThreadClaim.claimId } : {}),
+          botId: config.appId,
+          chatId: event.chatId,
+          rootMessageId: explicitRootId,
+          ...(resolvedThread ? { threadId: resolvedThread } : {}),
+          triggerMessageId: event.messageId,
+          ...(reusableSessionId ? { sessionId: reusableSessionId } : {}),
+          ...(sent.messageId ? { cardMessageId: sent.messageId } : {}),
+          ...(task.explicitThreadClaim?.groupKey ? { groupKey: task.explicitThreadClaim.groupKey } : {})
+        }).catch(() => undefined);
       }
     };
     if (effectiveQuietReply || deferInitialCard) {

@@ -7,6 +7,8 @@ import type { StoredLarkConfig } from './config.js';
 import {
   buildRegexTriggerPrompt,
   createLarkRegexTriggerRule,
+  findMatchingRealtimeRegexTrigger,
+  LARK_EXPLICIT_THREAD_CLAIM_RULE_ID,
   LARK_REGEX_DEFAULT_ALL_MEMBERS_RATE_LIMIT_MAX,
   LARK_REGEX_PROMPT_TEMPLATES,
   LARK_REGEX_TEMPLATE_VARIABLES,
@@ -1784,6 +1786,1013 @@ describe('Lark group regex triggers', () => {
         senderBlockReason: 'specific_members_blocked'
       });
       expect(resSpecific.json().results[1].blockedBySenderPolicy).toBeUndefined();
+    });
+  });
+
+  describe('#192 explicit @ thread deduplication, session reuse, and historical fallback', () => {
+    it('suppresses first_only regex re-trigger after unauthorized silentSkip + explicit @ session in the same thread (including across restarts)', async () => {
+      const repos = createRepositories(':memory:');
+      repositories.push(repos);
+      const botConfig = makeBotConfig({
+        allowedUsers: [{ openId: 'ou_user_b', name: '成员B' }]
+      });
+      await repos.config.set('lark.bots', JSON.stringify([botConfig]));
+      await createLarkRegexTriggerRule(repos.config, [botConfig], {
+        name: '宽泛首触发规则',
+        botId: botConfig.appId,
+        chatId: 'oc_ops',
+        chatName: '线上运维群',
+        pattern: '[\\s\\S]',
+        flags: 'i',
+        replyMode: 'thread',
+        threadTriggerPolicy: 'first_only',
+        senderPolicy: 'bot_allowlist'
+      });
+
+      const { runtime, starts, dispatches } = createFakeRuntime();
+      const reply = vi.fn(async (input: any) => ({ messageId: `om_card_${input.messageId}`, chatId: 'oc_ops' }));
+      const addReaction = vi.fn(async () => ({ messageId: 'om_x', reactionId: 'r1', emojiType: 'OnIt' }));
+      const service = {
+        reply,
+        send: vi.fn(async () => ({ messageId: 'om_send', chatId: 'oc_ops' })),
+        update: vi.fn(async () => ({ messageId: 'om_card', chatId: 'oc_ops' })),
+        addReaction,
+        deleteReaction: vi.fn(async () => undefined),
+        getUserName: vi.fn(async () => '成员B'),
+        getChat: vi.fn(async () => ({ chatId: 'oc_ops', name: '线上运维群', userCount: 20 })),
+        listChats: vi.fn(async () => ({ items: [], hasMore: false }))
+      } as any;
+
+      const cardMappings = createMemoryCardMappings();
+      const coordinator = new LarkMessageCoordinator(runtime, service, noopLog, () => 0, 'ou_self_bot', undefined, cardMappings as any, repos.config);
+
+      // 1. <user_a>（不在白名单）发根消息命中正则 -> 静默跳过并释放 pending 占位
+      await coordinator.handle({
+        messageId: 'om_root_192',
+        chatId: 'oc_ops',
+        chatType: 'group',
+        messageType: 'text',
+        content: JSON.stringify({ text: '线上有个报错麻烦看下' }),
+        senderOpenId: 'ou_user_a',
+        senderType: 'user',
+        mentions: []
+      }, botConfig);
+      await new Promise(resolve => setTimeout(resolve, 40));
+      expect(dispatches).toHaveLength(0);
+      expect(addReaction).not.toHaveBeenCalled();
+      expect(await readLarkRegexThreadClaims(repos.config)).toHaveLength(0);
+
+      // 2. <user_b>（白名单成员）在同话题内显式 @ 机器人 -> 创建 sess_1 并写入 explicit 占位
+      await coordinator.handle({
+        messageId: 'om_at_192',
+        chatId: 'oc_ops',
+        chatType: 'group',
+        rootId: 'om_root_192',
+        threadId: 'omt_192',
+        messageType: 'text',
+        content: JSON.stringify({ text: '@_user_1 帮我排查下这个报错' }),
+        senderOpenId: 'ou_user_b',
+        senderType: 'user',
+        mentions: [{ key: '@_user_1', name: '值班运维机器人', openId: 'ou_self_bot' }]
+      }, botConfig);
+      await vi.waitFor(() => expect(dispatches).toHaveLength(1));
+      expect(starts).toHaveLength(1);
+      expect(dispatches[0].id).toBe('sess_1');
+      await vi.waitFor(async () => {
+        const claims = await readLarkRegexThreadClaims(repos.config);
+        expect(claims).toHaveLength(1);
+        expect(claims[0]).toMatchObject({
+          ruleId: LARK_EXPLICIT_THREAD_CLAIM_RULE_ID,
+          origin: 'explicit',
+          status: 'triggered',
+          rootMessageId: 'om_root_192',
+          threadId: 'omt_192',
+          sessionId: 'sess_1'
+        });
+      });
+
+      // 3. <user_b> 在同话题内发一条未 @ 的收尾普通回复 -> 必须被 first_only 抑制，绝不二次唤起也不新开 sess_2
+      await coordinator.handle({
+        messageId: 'om_thanks_192',
+        chatId: 'oc_ops',
+        chatType: 'group',
+        rootId: 'om_root_192',
+        threadId: 'omt_192',
+        messageType: 'text',
+        content: JSON.stringify({ text: '收到，感谢！问题已确认' }),
+        senderOpenId: 'ou_user_b',
+        senderType: 'user',
+        mentions: []
+      }, botConfig);
+      await new Promise(resolve => setTimeout(resolve, 40));
+      expect(dispatches).toHaveLength(1);
+      expect(starts).toHaveLength(1);
+      expect(addReaction).toHaveBeenCalledTimes(1);
+
+      // 4. 模拟 daemon 重启后：同话题未 @ 消息仍被抑制，但显式 @ 追问仍复用 sess_1（且不走 regex-thread 劫持）
+      const restarted = new LarkMessageCoordinator(runtime, service, noopLog, () => 0, 'ou_self_bot', undefined, cardMappings as any, repos.config);
+      await restarted.handle({
+        messageId: 'om_unmentioned_after_restart',
+        chatId: 'oc_ops',
+        chatType: 'group',
+        rootId: 'om_root_192',
+        threadId: 'omt_192',
+        messageType: 'text',
+        content: JSON.stringify({ text: '补充一下已经恢复了' }),
+        senderOpenId: 'ou_user_b',
+        senderType: 'user',
+        mentions: []
+      }, botConfig);
+      await new Promise(resolve => setTimeout(resolve, 40));
+      expect(dispatches).toHaveLength(1);
+
+      await restarted.handle({
+        messageId: 'om_at_followup_after_restart',
+        chatId: 'oc_ops',
+        chatType: 'group',
+        rootId: 'om_root_192',
+        threadId: 'omt_192',
+        messageType: 'text',
+        content: JSON.stringify({ text: '@_user_1 再帮我确认下监控' }),
+        senderOpenId: 'ou_user_b',
+        senderType: 'user',
+        mentions: [{ key: '@_user_1', name: '值班运维机器人', openId: 'ou_self_bot' }]
+      }, botConfig);
+      await vi.waitFor(() => expect(dispatches).toHaveLength(2));
+      expect(starts).toHaveLength(1);
+      expect(dispatches[1].id).toBe('sess_1');
+
+      // 5. 同群另一条全新根消息（不同话题）仍正常首次触发正则
+      await restarted.handle({
+        messageId: 'om_other_root_192',
+        chatId: 'oc_ops',
+        chatType: 'group',
+        messageType: 'text',
+        content: JSON.stringify({ text: '另一条独立告警' }),
+        senderOpenId: 'ou_user_b',
+        senderType: 'user',
+        mentions: []
+      }, botConfig);
+      await vi.waitFor(() => expect(dispatches).toHaveLength(3));
+      expect(starts).toHaveLength(2);
+      expect(dispatches[2].id).toBe('sess_2');
+    });
+
+    it('reuses existing explicit @ thread session under every_match (sequential, concurrent, across restarts, and keeps #184 silentSkip intact)', async () => {
+      const repos = createRepositories(':memory:');
+      repositories.push(repos);
+      const botConfig = makeBotConfig({
+        allowedUsers: [{ openId: 'ou_admin', name: '管理员' }]
+      });
+      await repos.config.set('lark.bots', JSON.stringify([botConfig]));
+      await createLarkRegexTriggerRule(repos.config, [botConfig], {
+        name: '同话题每条复用',
+        botId: botConfig.appId,
+        chatId: 'oc_ops',
+        chatName: '线上运维群',
+        pattern: '[\\s\\S]',
+        replyMode: 'thread',
+        threadTriggerPolicy: 'every_match',
+        senderPolicy: 'bot_allowlist'
+      });
+
+      const { runtime, starts, dispatches } = createFakeRuntime();
+      const reply = vi.fn(async (input: any) => ({ messageId: `om_card_${input.messageId}`, chatId: 'oc_ops' }));
+      const service = {
+        reply,
+        send: vi.fn(async () => ({ messageId: 'om_send', chatId: 'oc_ops' })),
+        update: vi.fn(async () => ({ messageId: 'om_card', chatId: 'oc_ops' })),
+        addReaction: vi.fn(async () => ({ messageId: 'om_x', reactionId: 'r1', emojiType: 'OnIt' })),
+        deleteReaction: vi.fn(async () => undefined),
+        getUserName: vi.fn(async () => '管理员'),
+        getChat: vi.fn(async () => ({ chatId: 'oc_ops', name: '线上运维群', userCount: 10 })),
+        listChats: vi.fn(async () => ({ items: [], hasMore: false }))
+      } as any;
+
+      const cardMappings = createMemoryCardMappings();
+      const coordinator = new LarkMessageCoordinator(runtime, service, noopLog, () => 0, 'ou_self_bot', undefined, cardMappings as any, repos.config);
+
+      // 1. 管理员在话题内显式 @ 建会话 sess_1
+      await coordinator.handle({
+        messageId: 'om_em_at_1',
+        chatId: 'oc_ops',
+        chatType: 'group',
+        rootId: 'om_em_root_1',
+        threadId: 'omt_em_192',
+        messageType: 'text',
+        content: JSON.stringify({ text: '@_user_1 开始排查' }),
+        senderOpenId: 'ou_admin',
+        senderType: 'user',
+        mentions: [{ key: '@_user_1', name: '值班运维机器人', openId: 'ou_self_bot' }]
+      }, botConfig);
+      await vi.waitFor(() => expect(dispatches).toHaveLength(1));
+      expect(starts).toHaveLength(1);
+      expect(dispatches[0].id).toBe('sess_1');
+
+      // 2. 未授权成员在同话题发未 @ 消息 -> #184 静默跳过，且绝不能清除已有的 triggered explicit 占位
+      await coordinator.handle({
+        messageId: 'om_em_unauth_1',
+        chatId: 'oc_ops',
+        chatType: 'group',
+        rootId: 'om_em_root_1',
+        threadId: 'omt_em_192',
+        messageType: 'text',
+        content: JSON.stringify({ text: '围观一下' }),
+        senderOpenId: 'ou_stranger',
+        senderType: 'user',
+        mentions: []
+      }, botConfig);
+      await new Promise(resolve => setTimeout(resolve, 40));
+      expect(dispatches).toHaveLength(1);
+      expect(await readLarkRegexThreadClaims(repos.config)).toHaveLength(1);
+
+      // 3. 管理员在同话题发未 @ 消息命中 every_match -> 必须直接复用 sess_1，绝不新建第二个会话
+      await coordinator.handle({
+        messageId: 'om_em_follow_1',
+        chatId: 'oc_ops',
+        chatType: 'group',
+        rootId: 'om_em_root_1',
+        threadId: 'omt_em_192',
+        messageType: 'text',
+        content: JSON.stringify({ text: '补充一段堆栈日志' }),
+        senderOpenId: 'ou_admin',
+        senderType: 'user',
+        mentions: []
+      }, botConfig);
+      await vi.waitFor(() => expect(dispatches).toHaveLength(2));
+      expect(starts).toHaveLength(1);
+      expect(dispatches[1].id).toBe('sess_1');
+      expect(reply).toHaveBeenLastCalledWith(expect.objectContaining({
+        messageId: 'om_em_follow_1',
+        replyInThread: true
+      }));
+
+      // 4. 模拟重启后：every_match 与后续显式 @ 均继续复用 sess_1
+      const restarted = new LarkMessageCoordinator(runtime, service, noopLog, () => 0, 'ou_self_bot', undefined, cardMappings as any, repos.config);
+      await restarted.handle({
+        messageId: 'om_em_follow_after_restart',
+        chatId: 'oc_ops',
+        chatType: 'group',
+        rootId: 'om_em_root_1',
+        threadId: 'omt_em_192',
+        messageType: 'text',
+        content: JSON.stringify({ text: '重启后再补充日志' }),
+        senderOpenId: 'ou_admin',
+        senderType: 'user',
+        mentions: []
+      }, botConfig);
+      await vi.waitFor(() => expect(dispatches).toHaveLength(3));
+      expect(starts).toHaveLength(1);
+      expect(dispatches[2].id).toBe('sess_1');
+
+      await restarted.handle({
+        messageId: 'om_em_at_after_restart',
+        chatId: 'oc_ops',
+        chatType: 'group',
+        rootId: 'om_em_root_1',
+        threadId: 'omt_em_192',
+        messageType: 'text',
+        content: JSON.stringify({ text: '@_user_1 总结下根因' }),
+        senderOpenId: 'ou_admin',
+        senderType: 'user',
+        mentions: [{ key: '@_user_1', name: '值班运维机器人', openId: 'ou_self_bot' }]
+      }, botConfig);
+      await vi.waitFor(() => expect(dispatches).toHaveLength(4));
+      expect(starts).toHaveLength(1);
+      expect(dispatches[3].id).toBe('sess_1');
+
+      // 5. 并发竞态：显式 @ 正在冷启动会话期间，同话题到达一条未 @ 的 every_match 消息 -> 排队复用同一会话不双建
+      const slowStartRuntime: LarkRuntime = {
+        ...runtime,
+        async start(input) {
+          await new Promise(resolve => setTimeout(resolve, 35));
+          return runtime.start(input);
+        }
+      };
+      const concurrentCoordinator = new LarkMessageCoordinator(slowStartRuntime, service, noopLog, () => 0, 'ou_self_bot', undefined, cardMappings as any, repos.config);
+      const p1 = concurrentCoordinator.handle({
+        messageId: 'om_em_race_at',
+        chatId: 'oc_ops',
+        chatType: 'group',
+        rootId: 'om_em_race_root',
+        threadId: 'omt_em_race',
+        messageType: 'text',
+        content: JSON.stringify({ text: '@_user_1 并发排查开始' }),
+        senderOpenId: 'ou_admin',
+        senderType: 'user',
+        mentions: [{ key: '@_user_1', name: '值班运维机器人', openId: 'ou_self_bot' }]
+      }, botConfig);
+      await new Promise(resolve => setTimeout(resolve, 5));
+      const p2 = concurrentCoordinator.handle({
+        messageId: 'om_em_race_unmentioned',
+        chatId: 'oc_ops',
+        chatType: 'group',
+        rootId: 'om_em_race_root',
+        threadId: 'omt_em_race',
+        messageType: 'text',
+        content: JSON.stringify({ text: '紧随其后的补充信息' }),
+        senderOpenId: 'ou_admin',
+        senderType: 'user',
+        mentions: []
+      }, botConfig);
+      await Promise.all([p1, p2]);
+      await vi.waitFor(() => expect(dispatches).toHaveLength(6));
+      expect(starts).toHaveLength(2); // 仅新建了 1 个新会话 sess_2，绝未并发双建
+      expect(dispatches[4].id).toBe('sess_2');
+      expect(dispatches[5].id).toBe('sess_2');
+    });
+
+    it('covers historical pre-existing explicit @ threads without thread_claims entries for both first_only and every_match', async () => {
+      const repos = createRepositories(':memory:');
+      repositories.push(repos);
+      const botConfig = makeBotConfig();
+      await repos.config.set('lark.bots', JSON.stringify([botConfig]));
+
+      // 模拟升级前存量状态：thread_claims 为空，但 runtime 已有显式 @ 创建的持久化话题会话
+      const { runtime, starts, dispatches } = createFakeRuntime();
+      const legacyFirstOnlySession = await runtime.start({
+        agentId: 'claude',
+        cwd: '/srv/ops-repo',
+        source: 'lark',
+        sourceId: `${botConfig.appId}:oc_legacy_first:group:thread:omt_legacy_first`
+      });
+      const legacyEveryMatchSession = await runtime.start({
+        agentId: 'claude',
+        cwd: '/srv/ops-repo',
+        source: 'lark',
+        sourceId: `${botConfig.appId}:oc_legacy_every:group:thread:omt_legacy_every`
+      });
+      starts.length = 0; // 重置计数，仅统计后续是否误新建
+
+      await createLarkRegexTriggerRule(repos.config, [botConfig], {
+        name: '存量 first_only',
+        botId: botConfig.appId,
+        chatId: 'oc_legacy_first',
+        pattern: '[\\s\\S]',
+        replyMode: 'thread',
+        threadTriggerPolicy: 'first_only'
+      });
+      await createLarkRegexTriggerRule(repos.config, [botConfig], {
+        name: '存量 every_match',
+        botId: botConfig.appId,
+        chatId: 'oc_legacy_every',
+        pattern: '[\\s\\S]',
+        replyMode: 'thread',
+        threadTriggerPolicy: 'every_match'
+      });
+      expect(await readLarkRegexThreadClaims(repos.config)).toHaveLength(0);
+
+      // 只读判定辅助函数同样支持 resolveExistingThreadSession 兜底
+      const readOnlyBlocked = await findMatchingRealtimeRegexTrigger(repos.config, {
+        botId: botConfig.appId,
+        chatId: 'oc_legacy_first',
+        messageId: 'om_ro_1',
+        messageText: '普通回复',
+        threadId: 'omt_legacy_first',
+        rootId: 'om_legacy_first_root',
+        resolveExistingThreadSession: async () => ({
+          rootMessageId: 'om_legacy_first_root',
+          threadId: 'omt_legacy_first',
+          sessionId: legacyFirstOnlySession.id
+        })
+      });
+      expect(readOnlyBlocked).toBeUndefined();
+
+      const service = {
+        reply: vi.fn(async (input: any) => ({ messageId: `om_card_${input.messageId}`, chatId: 'oc_ops' })),
+        send: vi.fn(async () => ({ messageId: 'om_send', chatId: 'oc_ops' })),
+        update: vi.fn(async () => ({ messageId: 'om_card', chatId: 'oc_ops' })),
+        addReaction: vi.fn(async () => ({ messageId: 'om_x', reactionId: 'r1', emojiType: 'OnIt' })),
+        deleteReaction: vi.fn(async () => undefined),
+        getUserName: vi.fn(async () => '成员'),
+        getChat: vi.fn(async () => ({ chatId: 'oc_legacy_every', name: '存量群', userCount: 10 })),
+        listChats: vi.fn(async () => ({ items: [], hasMore: false }))
+      } as any;
+      const coordinator = new LarkMessageCoordinator(runtime, service, noopLog, () => 0, 'ou_self_bot', undefined, createMemoryCardMappings() as any, repos.config);
+
+      // 1. 存量话题 + first_only：被兜底发现并抑制，且顺带回填 explicit 占位
+      await coordinator.handle({
+        messageId: 'om_legacy_first_follow',
+        chatId: 'oc_legacy_first',
+        chatType: 'group',
+        rootId: 'om_legacy_first_root',
+        threadId: 'omt_legacy_first',
+        messageType: 'text',
+        content: JSON.stringify({ text: '谢谢，已经好了' }),
+        senderOpenId: 'ou_user_a',
+        senderType: 'user',
+        mentions: []
+      }, botConfig);
+      await new Promise(resolve => setTimeout(resolve, 40));
+      expect(dispatches).toHaveLength(0);
+      expect(starts).toHaveLength(0);
+      const claimsAfterFirst = await readLarkRegexThreadClaims(repos.config);
+      expect(claimsAfterFirst).toEqual([
+        expect.objectContaining({
+          origin: 'explicit',
+          status: 'triggered',
+          chatId: 'oc_legacy_first',
+          threadId: 'omt_legacy_first',
+          sessionId: legacyFirstOnlySession.id
+        })
+      ]);
+
+      // 2. 存量话题 + every_match：被兜底发现并直接复用 legacyEveryMatchSession，零新建会话
+      await coordinator.handle({
+        messageId: 'om_legacy_every_follow',
+        chatId: 'oc_legacy_every',
+        chatType: 'group',
+        rootId: 'om_legacy_every_root',
+        threadId: 'omt_legacy_every',
+        messageType: 'text',
+        content: JSON.stringify({ text: '继续追踪这条存量话题' }),
+        senderOpenId: 'ou_user_a',
+        senderType: 'user',
+        mentions: []
+      }, botConfig);
+      await vi.waitFor(() => expect(dispatches).toHaveLength(1));
+      expect(starts).toHaveLength(0);
+      expect(dispatches[0].id).toBe(legacyEveryMatchSession.id);
+    });
+
+    it('isolates bots, separates main-stream direct/quote replies from thread claims, handles groupMainReplyMode=thread, and releases claim on pre-session failure', async () => {
+      const repos = createRepositories(':memory:');
+      repositories.push(repos);
+      const botA = makeBotConfig({
+        appId: 'cli_bot_a',
+        name: '机器人A',
+        allowedUsers: [{ openId: 'ou_admin', name: '管理员' }],
+        groupMainReplyMode: 'direct'
+      });
+      const botB = makeBotConfig({
+        appId: 'cli_bot_b',
+        name: '机器人B',
+        allowedUsers: [{ openId: 'ou_admin', name: '管理员' }],
+        groupMainReplyMode: 'direct'
+      });
+      const botAutoThread = makeBotConfig({
+        appId: 'cli_bot_auto',
+        name: '自动话题机器人',
+        groupMainReplyMode: 'thread'
+      });
+      await repos.config.set('lark.bots', JSON.stringify([botA, botB, botAutoThread]));
+
+      await createLarkRegexTriggerRule(repos.config, [botA, botB, botAutoThread], {
+        name: 'BotA 首触发',
+        botId: botA.appId,
+        chatId: 'oc_shared',
+        pattern: 'ALERT',
+        replyMode: 'thread',
+        threadTriggerPolicy: 'first_only'
+      });
+      await createLarkRegexTriggerRule(repos.config, [botA, botB, botAutoThread], {
+        name: 'BotB 首触发',
+        botId: botB.appId,
+        chatId: 'oc_shared',
+        pattern: 'ALERT',
+        replyMode: 'thread',
+        threadTriggerPolicy: 'first_only'
+      });
+      await createLarkRegexTriggerRule(repos.config, [botA, botB, botAutoThread], {
+        name: 'AutoThread 首触发',
+        botId: botAutoThread.appId,
+        chatId: 'oc_auto_thread',
+        pattern: 'ALERT',
+        replyMode: 'thread',
+        threadTriggerPolicy: 'first_only'
+      });
+
+      const { runtime, starts, dispatches } = createFakeRuntime();
+      const makeService = (withThreadOnReply = false) => ({
+        reply: vi.fn(async (input: any) => ({
+          messageId: `om_card_${input.messageId}`,
+          chatId: 'oc_shared',
+          ...(withThreadOnReply && input.replyInThread ? { threadId: `omt_for_${input.messageId}`, rootId: input.messageId } : {})
+        })),
+        send: vi.fn(async () => ({ messageId: 'om_send', chatId: 'oc_shared' })),
+        update: vi.fn(async () => ({ messageId: 'om_card', chatId: 'oc_shared' })),
+        addReaction: vi.fn(async () => ({ messageId: 'om_x', reactionId: 'r1', emojiType: 'OnIt' })),
+        deleteReaction: vi.fn(async () => undefined),
+        getUserName: vi.fn(async () => '管理员'),
+        getChat: vi.fn(async () => ({ chatId: 'oc_shared', name: '协作群', userCount: 10 })),
+        listChats: vi.fn(async () => ({ items: [], hasMore: false }))
+      }) as any;
+
+      const cardMappings = createMemoryCardMappings();
+      const coordA = new LarkMessageCoordinator(runtime, makeService(), noopLog, () => 0, 'ou_bot_a', undefined, cardMappings as any, repos.config);
+      const coordB = new LarkMessageCoordinator(runtime, makeService(), noopLog, () => 0, 'ou_bot_b', undefined, cardMappings as any, repos.config);
+      const coordAuto = new LarkMessageCoordinator(runtime, makeService(true), noopLog, () => 0, 'ou_bot_auto', undefined, cardMappings as any, repos.config);
+
+      // 1. 多机器人隔离：BotA 在话题 omt_mb 内被显式 @ 建会话 -> 同话题未 @ 的 ALERT 对 BotA 抑制，对 BotB 正常触发
+      await coordA.handle({
+        messageId: 'om_mb_at_a',
+        chatId: 'oc_shared',
+        chatType: 'group',
+        rootId: 'om_mb_root',
+        threadId: 'omt_mb',
+        messageType: 'text',
+        content: JSON.stringify({ text: '@_user_1 帮我处理' }),
+        senderOpenId: 'ou_admin',
+        senderType: 'user',
+        mentions: [{ key: '@_user_1', name: '机器人A', openId: 'ou_bot_a' }]
+      }, botA);
+      await vi.waitFor(() => expect(dispatches).toHaveLength(1));
+
+      const unmentionedAlert: LarkMessageEvent = {
+        messageId: 'om_mb_alert',
+        chatId: 'oc_shared',
+        chatType: 'group',
+        rootId: 'om_mb_root',
+        threadId: 'omt_mb',
+        messageType: 'text',
+        content: JSON.stringify({ text: 'ALERT 后续异常' }),
+        senderOpenId: 'ou_admin',
+        senderType: 'user',
+        mentions: []
+      };
+      await coordA.handle(unmentionedAlert, botA);
+      await coordB.handle(unmentionedAlert, botB);
+      await vi.waitFor(() => expect(dispatches).toHaveLength(2));
+      await new Promise(resolve => setTimeout(resolve, 40));
+      expect(dispatches).toHaveLength(2);
+      expect(starts).toHaveLength(2);
+      expect(starts[0].sourceId).toContain('cli_bot_a:oc_shared');
+      expect(starts[1].sourceId).toContain('cli_bot_b:oc_shared');
+
+      // 2. 群主流直接回复（非话题）边界：显式 @ 在主消息流直接回复后，主消息流引用回复（无 threadId）仍可正常触发正则
+      await coordA.handle({
+        messageId: 'om_main_direct_1',
+        chatId: 'oc_shared',
+        chatType: 'group',
+        messageType: 'text',
+        content: JSON.stringify({ text: '@_user_1 主消息流问个问题' }),
+        senderOpenId: 'ou_admin',
+        senderType: 'user',
+        mentions: [{ key: '@_user_1', name: '机器人A', openId: 'ou_bot_a' }]
+      }, botA);
+      await vi.waitFor(() => expect(dispatches).toHaveLength(3));
+
+      await coordA.handle({
+        messageId: 'om_main_quote_1',
+        chatId: 'oc_shared',
+        chatType: 'group',
+        parentId: 'om_main_direct_1',
+        rootId: 'om_main_direct_1',
+        messageType: 'text',
+        content: JSON.stringify({ text: 'ALERT 主消息流引用汇报新问题' }),
+        senderOpenId: 'ou_admin',
+        senderType: 'user',
+        mentions: []
+      }, botA);
+      await vi.waitFor(() => expect(dispatches).toHaveLength(4));
+
+      // 3. groupMainReplyMode='thread' 自动新建话题边界：
+      //    话题内未 @ 消息应被 first_only 抑制；主消息流普通引用（无 threadId）不被抑制，且主消息流显式 @ 引用独立开新话题
+      await coordAuto.handle({
+        messageId: 'om_auto_root',
+        chatId: 'oc_auto_thread',
+        chatType: 'group',
+        messageType: 'text',
+        content: JSON.stringify({ text: '@_user_1 自动建话题排查' }),
+        senderOpenId: 'ou_admin',
+        senderType: 'user',
+        mentions: [{ key: '@_user_1', name: '自动话题机器人', openId: 'ou_bot_auto' }]
+      }, botAutoThread);
+      await vi.waitFor(() => expect(dispatches).toHaveLength(5));
+
+      // 3a) 自动建话题内的未 @ 消息 -> 被 first_only 抑制
+      await coordAuto.handle({
+        messageId: 'om_auto_in_thread_unmentioned',
+        chatId: 'oc_auto_thread',
+        chatType: 'group',
+        rootId: 'om_auto_root',
+        threadId: 'omt_for_om_auto_root',
+        messageType: 'text',
+        content: JSON.stringify({ text: 'ALERT 话题内补充' }),
+        senderOpenId: 'ou_admin',
+        senderType: 'user',
+        mentions: []
+      }, botAutoThread);
+      await new Promise(resolve => setTimeout(resolve, 40));
+      expect(dispatches).toHaveLength(5);
+
+      // 3b) 主消息流引用 om_auto_root（无 threadId）的未 @ 消息 -> 不属于该话题，正常触发正则
+      await coordAuto.handle({
+        messageId: 'om_auto_main_quote_unmentioned',
+        chatId: 'oc_auto_thread',
+        chatType: 'group',
+        parentId: 'om_auto_root',
+        rootId: 'om_auto_root',
+        messageType: 'text',
+        content: JSON.stringify({ text: 'ALERT 主消息流另起引用' }),
+        senderOpenId: 'ou_admin',
+        senderType: 'user',
+        mentions: []
+      }, botAutoThread);
+      await vi.waitFor(() => expect(dispatches).toHaveLength(6));
+
+      // 4. 显式 @ 在建会话前失败（例如未在白名单被拒）-> 必须释放 pending explicit 占位，不影响后续有权限成员的正则首触发
+      await coordA.handle({
+        messageId: 'om_unauth_at_in_thread',
+        chatId: 'oc_shared',
+        chatType: 'group',
+        rootId: 'om_unauth_root',
+        threadId: 'omt_unauth_thread',
+        messageType: 'text',
+        content: JSON.stringify({ text: '@_user_1 帮我看看' }),
+        senderOpenId: 'ou_stranger',
+        senderType: 'user',
+        mentions: [{ key: '@_user_1', name: '机器人A', openId: 'ou_bot_a' }]
+      }, botA);
+      await new Promise(resolve => setTimeout(resolve, 40));
+      expect(dispatches).toHaveLength(6);
+
+      await coordA.handle({
+        messageId: 'om_auth_regex_after_rejected_at',
+        chatId: 'oc_shared',
+        chatType: 'group',
+        rootId: 'om_unauth_root',
+        threadId: 'omt_unauth_thread',
+        messageType: 'text',
+        content: JSON.stringify({ text: 'ALERT 有权限成员接力' }),
+        senderOpenId: 'ou_admin',
+        senderType: 'user',
+        mentions: []
+      }, botA);
+      await vi.waitFor(() => expect(dispatches).toHaveLength(7));
+    });
+
+    it('preserves #104 assistant-main security guardrail when explicit @ routed to main session under first_only and every_match', async () => {
+      const repos = createRepositories(':memory:');
+      repositories.push(repos);
+      const botConfig = makeBotConfig({
+        sessionRoute: 'main',
+        allowedUsers: [{ openId: 'ou_owner', name: '负责人' }],
+        gateEnabled: true,
+        hardGateEnabled: true
+      });
+      await repos.config.set('lark.bots', JSON.stringify([botConfig]));
+
+      await createLarkRegexTriggerRule(repos.config, [botConfig], {
+        name: '主会话护栏 first_only',
+        botId: botConfig.appId,
+        chatId: 'oc_main_first',
+        pattern: 'PING',
+        replyMode: 'thread',
+        threadTriggerPolicy: 'first_only',
+        senderPolicy: 'all_members'
+      });
+      await createLarkRegexTriggerRule(repos.config, [botConfig], {
+        name: '主会话护栏 every_match',
+        botId: botConfig.appId,
+        chatId: 'oc_main_every',
+        pattern: 'PING',
+        replyMode: 'thread',
+        threadTriggerPolicy: 'every_match',
+        senderPolicy: 'all_members'
+      });
+
+      const { runtime, starts, dispatches } = createFakeRuntime();
+      const mainSession = {
+        id: 'sess_assistant_main',
+        agentId: 'claude',
+        cwd: '/srv/ops-repo',
+        state: 'idle',
+        source: 'assistant-main',
+        sourceId: 'assistant-main',
+        permissionMode: 'full-trust',
+        runId: 'run_main',
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString()
+      } as any;
+      const runtimeWithMain: LarkRuntime = {
+        ...runtime,
+        async getSession(id) {
+          if (id === mainSession.id) return mainSession;
+          return runtime.getSession(id);
+        }
+      };
+      const service = {
+        reply: vi.fn(async (input: any) => ({ messageId: `om_card_${input.messageId}`, chatId: 'oc_main_first' })),
+        send: vi.fn(async () => ({ messageId: 'om_send', chatId: 'oc_main_first' })),
+        update: vi.fn(async () => ({ messageId: 'om_card', chatId: 'oc_main_first' })),
+        addReaction: vi.fn(async () => ({ messageId: 'om_x', reactionId: 'r1', emojiType: 'OnIt' })),
+        deleteReaction: vi.fn(async () => undefined),
+        getUserName: vi.fn(async () => '成员'),
+        getChat: vi.fn(async () => ({ chatId: 'oc_main_first', name: '公群', userCount: 30 })),
+        listChats: vi.fn(async () => ({ items: [], hasMore: false }))
+      } as any;
+
+      const coordinator = new LarkMessageCoordinator(
+        runtimeWithMain,
+        service,
+        noopLog,
+        () => 0,
+        'ou_self_bot',
+        undefined,
+        createMemoryCardMappings() as any,
+        repos.config,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        async () => mainSession
+      );
+
+      // 1. first_only：负责人在话题内显式 @ 汇入 assistant-main -> 写入不含 sessionId 的 explicit 占位 -> 后续普通成员未 @ PING 被抑制
+      await coordinator.handle({
+        messageId: 'om_mr_1',
+        chatId: 'oc_main_first',
+        chatType: 'group',
+        rootId: 'om_mr_root_1',
+        threadId: 'omt_mr_1',
+        messageType: 'text',
+        content: JSON.stringify({ text: '@_user_1 帮我记下' }),
+        senderOpenId: 'ou_owner',
+        senderType: 'user',
+        mentions: [{ key: '@_user_1', name: '值班运维机器人', openId: 'ou_self_bot' }]
+      }, botConfig);
+      await vi.waitFor(() => expect(dispatches).toHaveLength(1));
+      expect(dispatches[0].id).toBe('sess_assistant_main');
+
+      await coordinator.handle({
+        messageId: 'om_mr_1_follow',
+        chatId: 'oc_main_first',
+        chatType: 'group',
+        rootId: 'om_mr_root_1',
+        threadId: 'omt_mr_1',
+        messageType: 'text',
+        content: JSON.stringify({ text: 'PING 补充' }),
+        senderOpenId: 'ou_member',
+        senderType: 'user',
+        mentions: []
+      }, botConfig);
+      await new Promise(resolve => setTimeout(resolve, 40));
+      expect(dispatches).toHaveLength(1);
+
+      // 2. every_match + all_members：负责人在话题内显式 @ 汇入 assistant-main -> 普通成员触发 every_match 时绝不可劫持 assistant-main
+      await coordinator.handle({
+        messageId: 'om_mr_2',
+        chatId: 'oc_main_every',
+        chatType: 'group',
+        rootId: 'om_mr_root_2',
+        threadId: 'omt_mr_2',
+        messageType: 'text',
+        content: JSON.stringify({ text: '@_user_1 我先看一眼' }),
+        senderOpenId: 'ou_owner',
+        senderType: 'user',
+        mentions: [{ key: '@_user_1', name: '值班运维机器人', openId: 'ou_self_bot' }]
+      }, botConfig);
+      await vi.waitFor(() => expect(dispatches).toHaveLength(2));
+      expect(dispatches[1].id).toBe('sess_assistant_main');
+
+      await coordinator.handle({
+        messageId: 'om_mr_2_member_1',
+        chatId: 'oc_main_every',
+        chatType: 'group',
+        rootId: 'om_mr_root_2',
+        threadId: 'omt_mr_2',
+        messageType: 'text',
+        content: JSON.stringify({ text: 'PING 普通成员提问1' }),
+        senderOpenId: 'ou_member',
+        senderType: 'user',
+        mentions: []
+      }, botConfig);
+      await vi.waitFor(() => expect(dispatches).toHaveLength(3));
+      expect(dispatches[2].id).not.toBe('sess_assistant_main');
+      expect(dispatches[2].riskPolicy?.authorized).toBe(false);
+      expect(starts).toHaveLength(1);
+
+      // 同一话题下再次命中 every_match -> 复用刚刚建好的独立正则会话，仍绝不进入 assistant-main
+      await coordinator.handle({
+        messageId: 'om_mr_2_member_2',
+        chatId: 'oc_main_every',
+        chatType: 'group',
+        rootId: 'om_mr_root_2',
+        threadId: 'omt_mr_2',
+        messageType: 'text',
+        content: JSON.stringify({ text: 'PING 普通成员提问2' }),
+        senderOpenId: 'ou_member',
+        senderType: 'user',
+        mentions: []
+      }, botConfig);
+      await vi.waitFor(() => expect(dispatches).toHaveLength(4));
+      expect(starts).toHaveLength(1);
+      expect(dispatches[3].id).toBe(dispatches[2].id);
+      expect(dispatches[3].id).not.toBe('sess_assistant_main');
+    });
+
+    it('supports groupSessionScope=per_turn, preserves explicit thread claim under replyMode=main every_match, and handles historical autoMainThreads fallback', async () => {
+      const repos = createRepositories(':memory:');
+      repositories.push(repos);
+      const perTurnBot = makeBotConfig({
+        appId: 'cli_per_turn_bot',
+        groupSessionScope: 'per_turn'
+      });
+      await repos.config.set('lark.bots', JSON.stringify([perTurnBot]));
+
+      await createLarkRegexTriggerRule(repos.config, [perTurnBot], {
+        name: 'per_turn first_only',
+        botId: perTurnBot.appId,
+        chatId: 'oc_pt_first',
+        pattern: 'PING',
+        replyMode: 'thread',
+        threadTriggerPolicy: 'first_only'
+      });
+      await createLarkRegexTriggerRule(repos.config, [perTurnBot], {
+        name: 'per_turn every_match',
+        botId: perTurnBot.appId,
+        chatId: 'oc_pt_every',
+        pattern: 'PING',
+        replyMode: 'thread',
+        threadTriggerPolicy: 'every_match'
+      });
+      await createLarkRegexTriggerRule(repos.config, [perTurnBot], {
+        name: 'main reply every_match',
+        botId: perTurnBot.appId,
+        chatId: 'oc_main_mode_preserve',
+        pattern: 'DIGEST',
+        replyMode: 'main',
+        threadTriggerPolicy: 'every_match'
+      });
+      await createLarkRegexTriggerRule(repos.config, [perTurnBot], {
+        name: '存量 autoMainThreads every_match',
+        botId: perTurnBot.appId,
+        chatId: 'oc_legacy_auto',
+        pattern: 'PING',
+        replyMode: 'thread',
+        threadTriggerPolicy: 'every_match'
+      });
+
+      const { runtime, starts, dispatches } = createFakeRuntime();
+      const cardMappings = createMemoryCardMappings();
+      const service = {
+        reply: vi.fn(async (input: any) => ({ messageId: `om_card_${input.messageId}`, chatId: 'oc_pt_first' })),
+        send: vi.fn(async () => ({ messageId: 'om_send', chatId: 'oc_main_mode_preserve' })),
+        update: vi.fn(async () => ({ messageId: 'om_card', chatId: 'oc_pt_first' })),
+        addReaction: vi.fn(async () => ({ messageId: 'om_x', reactionId: 'r1', emojiType: 'OnIt' })),
+        deleteReaction: vi.fn(async () => undefined),
+        getUserName: vi.fn(async () => '成员'),
+        getChat: vi.fn(async () => ({ chatId: 'oc_pt_first', name: '测试群', userCount: 10 })),
+        listChats: vi.fn(async () => ({ items: [], hasMore: false }))
+      } as any;
+      const coordinator = new LarkMessageCoordinator(runtime, service, noopLog, () => 0, 'ou_self_bot', undefined, cardMappings as any, repos.config);
+
+      // 1. per_turn + first_only：显式 @ 后未 @ PING 被抑制
+      await coordinator.handle({
+        messageId: 'om_pt_at_1',
+        chatId: 'oc_pt_first',
+        chatType: 'group',
+        rootId: 'om_pt_root_1',
+        threadId: 'omt_pt_1',
+        messageType: 'text',
+        content: JSON.stringify({ text: '@_user_1 单轮排查' }),
+        senderOpenId: 'ou_a',
+        senderType: 'user',
+        mentions: [{ key: '@_user_1', name: '值班运维机器人', openId: 'ou_self_bot' }]
+      }, perTurnBot);
+      await vi.waitFor(() => expect(dispatches).toHaveLength(1));
+
+      await coordinator.handle({
+        messageId: 'om_pt_unmentioned_1',
+        chatId: 'oc_pt_first',
+        chatType: 'group',
+        rootId: 'om_pt_root_1',
+        threadId: 'omt_pt_1',
+        messageType: 'text',
+        content: JSON.stringify({ text: 'PING 补充说明' }),
+        senderOpenId: 'ou_a',
+        senderType: 'user',
+        mentions: []
+      }, perTurnBot);
+      await new Promise(resolve => setTimeout(resolve, 40));
+      expect(dispatches).toHaveLength(1);
+
+      // 2. per_turn + every_match：未 @ 复用显式 @ 会话，而后续显式 @ 仍保持 per_turn 独立新会话语义
+      await coordinator.handle({
+        messageId: 'om_pt_at_2',
+        chatId: 'oc_pt_every',
+        chatType: 'group',
+        rootId: 'om_pt_root_2',
+        threadId: 'omt_pt_2',
+        messageType: 'text',
+        content: JSON.stringify({ text: '@_user_1 首次排查' }),
+        senderOpenId: 'ou_a',
+        senderType: 'user',
+        mentions: [{ key: '@_user_1', name: '值班运维机器人', openId: 'ou_self_bot' }]
+      }, perTurnBot);
+      await vi.waitFor(() => expect(dispatches).toHaveLength(2));
+      const ptFirstSessionId = dispatches[1].id;
+
+      await coordinator.handle({
+        messageId: 'om_pt_every_unmentioned',
+        chatId: 'oc_pt_every',
+        chatType: 'group',
+        rootId: 'om_pt_root_2',
+        threadId: 'omt_pt_2',
+        messageType: 'text',
+        content: JSON.stringify({ text: 'PING 续聊同一会话' }),
+        senderOpenId: 'ou_a',
+        senderType: 'user',
+        mentions: []
+      }, perTurnBot);
+      await vi.waitFor(() => expect(dispatches).toHaveLength(3));
+      expect(dispatches[2].id).toBe(ptFirstSessionId);
+
+      await coordinator.handle({
+        messageId: 'om_pt_at_2_again',
+        chatId: 'oc_pt_every',
+        chatType: 'group',
+        rootId: 'om_pt_root_2',
+        threadId: 'omt_pt_2',
+        messageType: 'text',
+        content: JSON.stringify({ text: '@_user_1 新开一轮 per_turn' }),
+        senderOpenId: 'ou_a',
+        senderType: 'user',
+        mentions: [{ key: '@_user_1', name: '值班运维机器人', openId: 'ou_self_bot' }]
+      }, perTurnBot);
+      await vi.waitFor(() => expect(dispatches).toHaveLength(4));
+      expect(dispatches[3].id).not.toBe(ptFirstSessionId);
+
+      // 3. replyMode='main' 的 every_match 命中已有显式话题时，不覆盖原话题占位的 replyMode 和 sessionId
+      await coordinator.handle({
+        messageId: 'om_mm_at',
+        chatId: 'oc_main_mode_preserve',
+        chatType: 'group',
+        rootId: 'om_mm_root',
+        threadId: 'omt_mm_1',
+        messageType: 'text',
+        content: JSON.stringify({ text: '@_user_1 话题内显式触发' }),
+        senderOpenId: 'ou_a',
+        senderType: 'user',
+        mentions: [{ key: '@_user_1', name: '值班运维机器人', openId: 'ou_self_bot' }]
+      }, perTurnBot);
+      await vi.waitFor(() => expect(dispatches).toHaveLength(5));
+      const threadSessionId = dispatches[4].id;
+
+      await coordinator.handle({
+        messageId: 'om_mm_digest',
+        chatId: 'oc_main_mode_preserve',
+        chatType: 'group',
+        rootId: 'om_mm_root',
+        threadId: 'omt_mm_1',
+        messageType: 'text',
+        content: JSON.stringify({ text: 'DIGEST 发到主线程摘要' }),
+        senderOpenId: 'ou_a',
+        senderType: 'user',
+        mentions: []
+      }, perTurnBot);
+      await vi.waitFor(() => expect(dispatches).toHaveLength(6));
+      await new Promise(resolve => setTimeout(resolve, 40));
+      const mmClaim = (await readLarkRegexThreadClaims(repos.config)).find(c => c.chatId === 'oc_main_mode_preserve');
+      expect(mmClaim).toMatchObject({
+        origin: 'explicit',
+        replyMode: 'thread',
+        sessionId: threadSessionId
+      });
+
+      // 4. 存量 autoMainThreads（仅存在于 cardMappings，无 thread_claims）在 every_match 下正确复用原会话
+      const legacyAutoSession = await runtime.start({
+        agentId: 'claude',
+        cwd: '/srv/ops-repo',
+        source: 'lark',
+        sourceId: `${perTurnBot.appId}:oc_legacy_auto:group:main-thread:om_legacy_auto_root`
+      });
+      await cardMappings.save({
+        id: `lark-main-thread:${perTurnBot.appId}:omt_legacy_auto`,
+        channel: `lark-main-thread:${perTurnBot.appId}`,
+        externalId: 'omt_legacy_auto',
+        sessionId: legacyAutoSession.id,
+        extra: JSON.stringify({
+          rootMessageId: 'om_legacy_auto_root',
+          chatId: 'oc_legacy_auto',
+          threadId: 'omt_legacy_auto',
+          sessionId: legacyAutoSession.id
+        }),
+        createdAt: new Date().toISOString()
+      });
+      const startsBeforeLegacyAuto = starts.length;
+
+      await coordinator.handle({
+        messageId: 'om_legacy_auto_follow',
+        chatId: 'oc_legacy_auto',
+        chatType: 'group',
+        rootId: 'om_legacy_auto_root',
+        threadId: 'omt_legacy_auto',
+        messageType: 'text',
+        content: JSON.stringify({ text: 'PING 存量自动建话题续聊' }),
+        senderOpenId: 'ou_a',
+        senderType: 'user',
+        mentions: []
+      }, perTurnBot);
+      await vi.waitFor(() => expect(dispatches).toHaveLength(7));
+      expect(starts.length).toBe(startsBeforeLegacyAuto);
+      expect(dispatches[6].id).toBe(legacyAutoSession.id);
     });
   });
 });
