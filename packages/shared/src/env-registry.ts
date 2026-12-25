@@ -570,6 +570,37 @@ export const ENV_REGISTRY: readonly EnvVarDefinition[] = [
     descriptionZh: '启动时加载的自定义 ACP Agent JSON 数组（与内置同 id 时覆盖；可能含凭据，绝不对外暴露）。',
     descriptionEn: 'JSON array of custom ACP agents loaded at startup (matching id overrides built-in; may contain secrets, never exposed).'
   },
+  {
+    key: 'AGENTDOCK_ASK_USER_QUESTION_MODE',
+    category: 'default',
+    valueType: 'enum',
+    defaultValue: 'default',
+    enumValues: ['default', 'strict'],
+    precedence: 'env > builtin',
+    scope: ['config', 'server'],
+    sensitive: false,
+    exposure: 'public',
+    inEnvExample: true,
+    exampleSection: 'engine_defaults',
+    exampleValue: 'default',
+    descriptionZh: '交互询问卡片（AskUserQuestion）引导提示词强度主开关（default 保持克制基调，strict 启用高触发率强引导；默认 default）。',
+    descriptionEn: 'Primary AskUserQuestion prompt guidance mode (default keeps restraint, strict enforces high trigger rate; default: default).'
+  },
+  {
+    key: 'AGENTDOCK_ASK_USER_QUESTION_STRICT',
+    category: 'default',
+    valueType: 'boolean',
+    defaultValue: 'false',
+    precedence: 'env > builtin',
+    scope: ['config', 'server'],
+    sensitive: false,
+    exposure: 'public',
+    inEnvExample: true,
+    exampleSection: 'engine_defaults',
+    exampleValue: 'false',
+    descriptionZh: '交互询问卡片（AskUserQuestion）强引导布尔快捷开关（true / 1 / yes / on 等价 strict；未显式设置 AGENTDOCK_ASK_USER_QUESTION_MODE 时生效，默认 false）。',
+    descriptionEn: 'Boolean shorthand for strict AskUserQuestion prompt guidance (true/1/yes/on enables strict when AGENTDOCK_ASK_USER_QUESTION_MODE is unset; default: false).'
+  },
 
   // =========================================================================
   // 4. Lark Channel Defaults & CDN Override
