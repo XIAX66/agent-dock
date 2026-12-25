@@ -9,7 +9,7 @@ import type {
 import type {
   AssistantCliOptions, DraftCreateCliOptions, MainCliOptions, NotifyCliOptions,
   RoutingResetBreakerCliOptions, RoutingShowCliOptions,
-  TaskAdoptCliOptions, TaskAnswerCliOptions, TaskAppendCliOptions, TaskCancelCliOptions, TaskListCliOptions, TaskReportCliOptions, TaskReviewCliOptions, TaskStartCliOptions, TaskUpdateCliOptions, WatchAddCliOptions
+  TaskAdoptCliOptions, TaskAnswerCliOptions, TaskAppendCliOptions, TaskCancelCliOptions, TaskListCliOptions, TaskReopenCliOptions, TaskReportCliOptions, TaskReviewCliOptions, TaskStartCliOptions, TaskUpdateCliOptions, WatchAddCliOptions
 } from './assistant/cli.js';
 import type { SessionSuperagentCliOptions } from './session-cli.js';
 import type {
@@ -214,6 +214,7 @@ export interface CliHandlers {
   taskStart?(taskId: string | undefined, options: TaskStartCliOptions): void | Promise<void>;
   taskPlan?(options: TaskStartCliOptions): void | Promise<void>;
   taskAdopt?(sessionId: string, options: TaskAdoptCliOptions): void | Promise<void>;
+  taskReopen?(id: string, options: TaskReopenCliOptions): void | Promise<void>;
   taskRelease?(id: string, options: AssistantCliOptions): void | Promise<void>;
   taskList?(options: TaskListCliOptions): void | Promise<void>;
   taskShow?(id: string, options: AssistantCliOptions): void | Promise<void>;
@@ -799,9 +800,19 @@ Notes:
     .option('--notes-file <file>', '从文件读交接说明；- 表示 stdin')
     .option('--done-when <criterion>', '验收标准，可重复（选填）', collect, [])
     .option('--expect-minutes <n>', '预计时长（分钟，选填）')
+    .option('--reopen', '若该会话关联的便签已关闭，静默重开原便签恢复督办（不注入新消息）')
     .option('--from <session-id>', '来源会话；默认 $agentdock_session_id')
     .option('--json', '输出 JSON')
     .action((sessionId, options) => handlers.taskAdopt?.(sessionId, options));
+  task.command('reopen')
+    .description('静默重开已关闭的事项便签，按关联侧边会话实时状态恢复看板与督办（不向侧边会话注入新消息）')
+    .argument('<task-id>', '事项 ID（或已绑定侧边会话 ID）')
+    .option('--stage <title>', '可选：同步更新当前阶段标题（保留原标题）')
+    .option('--notes <text>', '可选：补充说明')
+    .option('--notes-file <file>', '从文件读补充说明；- 表示 stdin')
+    .option('--from <session-id>', '来源会话；默认 $agentdock_session_id')
+    .option('--json', '输出 JSON')
+    .action((id, options) => handlers.taskReopen?.(id, options));
   task.command('release')
     .description('解除小猫接管：解绑关联便签，让会话无损回归普通会话（不删历史对话）')
     .argument('<task-id>', '事项 ID（或已绑定会话 ID）')

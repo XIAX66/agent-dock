@@ -80,6 +80,8 @@ export interface AssistantTask {
   /** 已经结束的各轮执行时长之和（不含排队、待验收和返工之间的等待）。 */
   activeMs?: number;
   closedAt?: string;
+  /** 便签关闭时关联侧边会话最新一轮的标识（如 task:<id> / event:<id>），用于防关闭前迟到状态误重开；重开时清空。 */
+  closedTurnMarker?: string;
   /** 已关闭便签被折叠进归档区的时间；归档只读、可取出，不删除。 */
   archivedAt?: string;
   archiveBatchId?: string;

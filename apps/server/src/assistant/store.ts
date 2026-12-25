@@ -24,6 +24,7 @@ export const ASSISTANT_SCHEMA = `
     user_paused_at TEXT, user_pause_text TEXT, user_pause_marker TEXT, user_pause_resumed_at TEXT, user_pause_resumed_marker TEXT,
     started_at TEXT, run_started_at TEXT, completed_at TEXT, active_ms INTEGER,
     stale_notified_at TEXT, superseded_by TEXT, superseded_by_task_id TEXT, external_ref TEXT,
+    closed_turn_marker TEXT,
     created_at TEXT NOT NULL, updated_at TEXT NOT NULL, closed_at TEXT
   );
   CREATE INDEX IF NOT EXISTS assistant_tasks_session ON assistant_tasks(session_id);
@@ -112,6 +113,7 @@ type TaskRow = {
   superseded_by?: string | null;
   superseded_by_task_id?: string | null;
   external_ref?: string | null;
+  closed_turn_marker?: string | null;
 };
 
 const parseSupersession = (raw: string | null | undefined, fallbackTaskId?: string | null): TaskSupersession | undefined => {
@@ -204,6 +206,7 @@ const taskFromRow = (row: TaskRow): AssistantTask => {
     ...(row.completed_at ? { completedAt: row.completed_at } : {}),
     ...(row.active_ms === null || row.active_ms === undefined ? {} : { activeMs: row.active_ms }),
     ...(row.closed_at ? { closedAt: row.closed_at } : {}),
+    ...(row.closed_turn_marker ? { closedTurnMarker: row.closed_turn_marker } : {}),
     ...(row.archived_at ? { archivedAt: row.archived_at } : {}),
     ...(row.archive_batch_id ? { archiveBatchId: row.archive_batch_id } : {}),
     ...(row.restored_at ? { restoredAt: row.restored_at } : {}),
@@ -325,6 +328,8 @@ export class AssistantStore {
     // 多节点联邦跨节点派活：记录目标 node_id 与 node_name 快照（增量列，老库幂等兼容，单机留 NULL）。
     if (!columns.has('node_id')) this.sqlite.exec('ALTER TABLE assistant_tasks ADD COLUMN node_id TEXT');
     if (!columns.has('node_name')) this.sqlite.exec('ALTER TABLE assistant_tasks ADD COLUMN node_name TEXT');
+    // Issue #191：记录便签关闭时刻关联侧边会话的最新轮次标识，防止关闭前迟到状态事件误重开（增量列，老库幂等兼容）。
+    if (!columns.has('closed_turn_marker')) this.sqlite.exec('ALTER TABLE assistant_tasks ADD COLUMN closed_turn_marker TEXT');
     this.sqlite.exec('CREATE INDEX IF NOT EXISTS assistant_tasks_owner ON assistant_tasks(owner_session_id, state)');
     // lark_reply 草稿要记住 chat/replyTo/inThread/at：旧库补一列 JSON，github 草稿不受影响。
     const draftColumns = new Set((this.sqlite.prepare('PRAGMA table_info(assistant_drafts)').all() as Array<{ name: string }>).map(column => column.name));
@@ -437,8 +442,24 @@ export class AssistantStore {
     return row ? taskFromRow(row) : undefined;
   }
 
+  /** 查找绑定指定本机侧边会话的最新事项（优先未关闭，其次最近关闭；排除远端节点任务）。 */
+  findLocalTaskBySession(sessionId: string): AssistantTask | undefined {
+    const row = this.sqlite.prepare(
+      "SELECT * FROM assistant_tasks WHERE session_id = ? AND (node_id IS NULL OR TRIM(node_id) = '') ORDER BY CASE WHEN state != 'closed' THEN 0 ELSE 1 END, COALESCE(closed_at, updated_at, created_at) DESC, created_at DESC LIMIT 1"
+    ).get(sessionId) as TaskRow | undefined;
+    return row ? taskFromRow(row) : undefined;
+  }
+
   findOpenRemoteTask(nodeId: string, sessionId: string): AssistantTask | undefined {
     const row = this.sqlite.prepare("SELECT * FROM assistant_tasks WHERE node_id = ? AND session_id = ? AND state != 'closed' ORDER BY created_at DESC LIMIT 1").get(nodeId, sessionId) as TaskRow | undefined;
+    return row ? taskFromRow(row) : undefined;
+  }
+
+  /** 查找绑定指定远端节点侧边会话的最新事项（优先未关闭，其次最近关闭）。 */
+  findRemoteTask(nodeId: string, sessionId: string): AssistantTask | undefined {
+    const row = this.sqlite.prepare(
+      "SELECT * FROM assistant_tasks WHERE node_id = ? AND session_id = ? ORDER BY CASE WHEN state != 'closed' THEN 0 ELSE 1 END, COALESCE(closed_at, updated_at, created_at) DESC, created_at DESC LIMIT 1"
+    ).get(nodeId, sessionId) as TaskRow | undefined;
     return row ? taskFromRow(row) : undefined;
   }
 
@@ -485,13 +506,13 @@ export class AssistantStore {
        stop_count, last_stop_reason, last_stopped_at, last_resumed_at, resumed_stop_count,
        user_paused_at, user_pause_text, user_pause_marker, user_pause_resumed_at, user_pause_resumed_marker,
        started_at, run_started_at, completed_at, active_ms,
-       stale_notified_at, superseded_by, superseded_by_task_id, external_ref,
+       stale_notified_at, superseded_by, superseded_by_task_id, external_ref, closed_turn_marker,
        created_at, updated_at, closed_at)
       VALUES (@id, @title, @stageTitle, @notes, @doneWhen, @expectMinutes, @state, @round, @sessionId, @nodeId, @nodeName, @ownerSessionId, @replyContext, @agentId, @cwd, @inheritCwd, @model, @reasoningEffort, @routeId, @plan, @adopted, @adoptedAt, @outcome,
        @stopCount, @lastStopReason, @lastStoppedAt, @lastResumedAt, @resumedStopCount,
        @userPausedAt, @userPauseText, @userPauseMarker, @userPauseResumedAt, @userPauseResumedMarker,
        @startedAt, @runStartedAt, @completedAt, @activeMs,
-       @staleNotifiedAt, @supersededBy, @supersededByTaskId, @externalRef,
+       @staleNotifiedAt, @supersededBy, @supersededByTaskId, @externalRef, @closedTurnMarker,
        @createdAt, @updatedAt, @closedAt)
       ON CONFLICT(id) DO UPDATE SET
         title = excluded.title, stage_title = excluded.stage_title, notes = excluded.notes, done_when = excluded.done_when,
@@ -516,6 +537,7 @@ export class AssistantStore {
         superseded_by = excluded.superseded_by,
         superseded_by_task_id = excluded.superseded_by_task_id,
         external_ref = excluded.external_ref,
+        closed_turn_marker = excluded.closed_turn_marker,
         updated_at = excluded.updated_at,
         closed_at = excluded.closed_at`).run({
       id: task.id, title: task.title, stageTitle: task.stageTitle ?? null, notes: task.notes, doneWhen: JSON.stringify(task.doneWhen),
@@ -540,6 +562,7 @@ export class AssistantStore {
       supersededBy: task.supersededBy ? JSON.stringify(task.supersededBy) : null,
       supersededByTaskId,
       externalRef: task.externalRef ?? null,
+      closedTurnMarker: task.closedTurnMarker ?? null,
       createdAt: task.createdAt, updatedAt: task.updatedAt, closedAt: task.closedAt ?? null
     });
     this.invalidateTasksCache();

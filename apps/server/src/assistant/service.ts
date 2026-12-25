@@ -121,16 +121,19 @@ import {
 } from './pending-interaction.js';
 import {
   taskDisplayTitle,
-  type AssistantSignal, type AssistantSignalKind, type AssistantTask, type BrandLogoPetConfig, type CompanionPet, type CompanionProfile, type DraftRecord,
+  type AssistantSignal, type AssistantSignalKind, type AssistantStopReason, type AssistantTask, type BrandLogoPetConfig, type CompanionPet, type CompanionProfile, type DraftRecord,
   type NotifyInput, type TaskCheck, type TaskReviewRecord, type WatchRecord
 } from './types.js';
 import {
   analyzeMainSessionResumeContext,
   analyzeSideSessionUserState,
+  compactUserText,
+  detectClosedTaskUserFollowUp,
   evaluateUserPauseResumeGuard,
   formatSideSessionReviewDetail,
   hasExplicitResume,
   hasUserPauseIntent,
+  isClosedTaskFollowUpTrigger,
   isPassiveFollowUpAfterPause,
   isSideSessionDirectUserMessage,
   type MainSessionResumeContext,
@@ -163,10 +166,12 @@ import {
 export {
   analyzeMainSessionResumeContext,
   analyzeSideSessionUserState,
+  detectClosedTaskUserFollowUp,
   evaluateUserPauseResumeGuard,
   formatSideSessionReviewDetail,
   hasExplicitResume,
   hasUserPauseIntent,
+  isClosedTaskFollowUpTrigger,
   isPassiveFollowUpAfterPause,
   isSideSessionDirectUserMessage
 };
@@ -393,6 +398,8 @@ export interface AdoptSessionInput {
   notes?: string;
   doneWhen?: string[];
   expectMinutes?: number;
+  /** 显式允许静默重开已关闭的关联便签（不向侧边会话注入新消息）。 */
+  reopen?: boolean;
   /** 调用方会话 ID（主会话 CLI 传 from，Web/外部终端不传）。 */
   from?: string;
 }
@@ -400,6 +407,23 @@ export interface AdoptSessionInput {
 export interface AdoptSessionResult {
   task: AssistantTask;
   session: Session;
+  reopened?: boolean;
+  alreadyOpen?: boolean;
+  pendingInteraction?: PendingSideInteraction;
+}
+
+export interface ReopenTaskInput {
+  stageTitle?: string | null;
+  notes?: string;
+  from?: string;
+}
+
+export interface ReopenTaskResult {
+  task: AssistantTask;
+  session: Session;
+  reopened: boolean;
+  alreadyOpen?: boolean;
+  previousState: AssistantTask['state'];
   pendingInteraction?: PendingSideInteraction;
 }
 
@@ -1886,10 +1910,164 @@ export class AssistantService {
     return this.failureDetail(fallbackError, reason);
   }
 
+  /**
+   * 原子将已关闭便签重开回活跃状态（同步解除自动归档、清理关闭/取代标记与陈旧督办节流）：
+   * 全部写库在同一同步 SQLite 事务内完成，天然保证并发/重复触发下的幂等性与轮次计数唯一。
+   */
+  private commitReopenClosedTask(input: {
+    taskId: string;
+    expectedSessionId?: string;
+    nextState: Exclude<AssistantTask['state'], 'closed'>;
+    incrementRound: boolean;
+    clearUserStopped: boolean;
+    recordUserStop?: boolean;
+    stopReasonIfNotUserStopped?: Exclude<AssistantStopReason, 'user_stopped'>;
+    stopTimestamp?: string;
+    sideUserState?: SideSessionUserState;
+    stageTitle?: { set: true; value: string | undefined };
+    appendNote?: string;
+    nowMs?: number;
+  }): AssistantTask | undefined {
+    const committed = this.store.transaction(() => {
+      const latest = this.store.getTask(input.taskId);
+      if (!latest || latest.plan || latest.state !== 'closed') return undefined;
+      if (input.expectedSessionId && latest.sessionId !== input.expectedSessionId) return undefined;
+      if (latest.archivedAt) {
+        this.store.unarchiveTasks([latest.id]);
+        latest.archivedAt = undefined;
+        latest.archiveBatchId = undefined;
+      }
+      latest.state = input.nextState;
+      if (input.incrementRound) {
+        latest.round += 1;
+      }
+      latest.outcome = undefined;
+      latest.closedAt = undefined;
+      latest.closedTurnMarker = undefined;
+      latest.supersededBy = undefined;
+      latest.externalRef = undefined;
+      latest.staleNotifiedAt = undefined;
+      if (input.stageTitle?.set) {
+        latest.stageTitle = input.stageTitle.value;
+      }
+      if (input.appendNote?.trim()) {
+        latest.notes = this.appendTaskNoteLine(latest.notes, input.appendNote.trim());
+      }
+      if (input.nextState === 'running') {
+        beginTaskRun(latest);
+      }
+      if (input.clearUserStopped && isUserStopped(latest)) {
+        latest.lastResumedAt = now();
+        latest.resumedStopCount = latest.stopCount ?? 0;
+      } else if (input.recordUserStop) {
+        if (!isUserStopped(latest)) {
+          this.recordStop(latest, 'user_stopped');
+        }
+      } else if (input.stopReasonIfNotUserStopped && !isUserStopped(latest)) {
+        latest.lastStopReason = input.stopReasonIfNotUserStopped;
+        latest.lastStoppedAt = input.stopTimestamp || now();
+      }
+      if (input.sideUserState) {
+        this.applySideUserPauseState(latest, input.sideUserState);
+      }
+      this.store.saveTask(latest);
+      return latest;
+    });
+    if (!committed) return undefined;
+    this.doneAwaitingIdle.delete(committed.id);
+    this.recentSignals.delete(`stale_waiting:${committed.id}`);
+    if (committed.state === 'running') {
+      this.recentSignals.delete(`review:${committed.id}`);
+    }
+    const enriched = this.enrichTask(committed, input.nowMs);
+    this.onTaskMutated?.(enriched);
+    return enriched;
+  }
+
+  /**
+   * 检测到用户在已关闭便签关联的非归档本机侧边会话中直接发出新消息后，自动将便签从 closed 拉回 running。
+   * 严格校验非归档、人类直接触发与关闭水位，绝不对系统内部消息或关闭前迟到状态误重开。
+   */
+  private async tryAutoReopenClosedLocalTask(
+    task: AssistantTask,
+    preloadedSession?: Session,
+    nowMs?: number
+  ): Promise<AssistantTask | undefined> {
+    if (this.stopped || task.plan || task.nodeId || task.state !== 'closed' || !task.sessionId) return undefined;
+    const session = preloadedSession ?? await this.repos.sessions.get(task.sessionId);
+    if (this.stopped || !session || session.archivedAt) return undefined;
+    const { state: sideUserState } = await this.inspectSideSessionUserState(session.id, task);
+    if (this.stopped) return undefined;
+    const latestBefore = this.store.getTask(task.id);
+    if (!latestBefore || latestBefore.plan || latestBefore.nodeId || latestBefore.state !== 'closed' || latestBefore.sessionId !== session.id) {
+      return undefined;
+    }
+    const followUp = detectClosedTaskUserFollowUp({
+      closedAt: latestBefore.closedAt,
+      closedTurnMarker: latestBefore.closedTurnMarker,
+      sideUserState,
+      requireNotTerminalTask: true
+    });
+    if (!followUp) return undefined;
+    const clearUserStopped = !sideUserState.activePause && !isPassiveFollowUpAfterPause(followUp.text);
+    return this.commitReopenClosedTask({
+      taskId: latestBefore.id,
+      expectedSessionId: session.id,
+      nextState: 'running',
+      incrementRound: true,
+      clearUserStopped,
+      sideUserState,
+      nowMs
+    });
+  }
+
+  /** 远端节点侧边会话收到用户直接续聊后自动重开对应已关闭远端便签。 */
+  private async tryAutoReopenClosedRemoteTask(
+    nodeId: string,
+    task: AssistantTask,
+    nowMs?: number
+  ): Promise<AssistantTask | undefined> {
+    if (this.stopped || !this.nodes || task.plan || task.nodeId !== nodeId || task.state !== 'closed' || !task.sessionId) {
+      return undefined;
+    }
+    const remoteSession = await getRemoteSession(this.nodes, nodeId, task.sessionId).catch(() => undefined);
+    if (this.stopped || !remoteSession || remoteSession.archivedAt) return undefined;
+    const remoteData = await inspectRemoteSideSessionUserState(this.nodes, nodeId, task.sessionId, task).catch(() => undefined);
+    if (this.stopped || !remoteData) return undefined;
+    const latestBefore = this.store.getTask(task.id);
+    if (!latestBefore || latestBefore.plan || latestBefore.nodeId !== nodeId || latestBefore.state !== 'closed' || latestBefore.sessionId !== task.sessionId) {
+      return undefined;
+    }
+    const followUp = detectClosedTaskUserFollowUp({
+      closedAt: latestBefore.closedAt,
+      closedTurnMarker: latestBefore.closedTurnMarker,
+      sideUserState: remoteData.state,
+      requireNotTerminalTask: true
+    });
+    if (!followUp) return undefined;
+    const clearUserStopped = !remoteData.state.activePause && !isPassiveFollowUpAfterPause(followUp.text);
+    return this.commitReopenClosedTask({
+      taskId: latestBefore.id,
+      expectedSessionId: task.sessionId,
+      nextState: 'running',
+      incrementRound: true,
+      clearUserStopped,
+      sideUserState: remoteData.state,
+      nowMs
+    });
+  }
+
   async handleStatus(event: { sessionId: string; state: Session['state']; error?: string; interruptIntent?: SessionInterruptIntent; queued?: boolean }) {
     if (this.stopped) return;
     const task = this.store.findOpenTaskBySession(event.sessionId);
-    if (!task || task.nodeId) return;
+    if (!task) {
+      if (event.state !== 'thinking' && event.state !== 'running_tool') return;
+      const closedTask = this.store.findLocalTaskBySession(event.sessionId);
+      if (!closedTask || closedTask.plan || closedTask.state !== 'closed') return;
+      await this.tryAutoReopenClosedLocalTask(closedTask);
+      return;
+    }
+    if (task.nodeId) return;
     const displayTitle = taskDisplayTitle(task);
     if (isTerminalSessionState(event.state)) {
       // 本轮真正结束：清掉「已汇报待空闲」守卫，之后用户在侧边会话追问才会正常切回 running。
@@ -2299,7 +2477,13 @@ export class AssistantService {
     if (this.stopped || !this.nodes) return;
     if (this.inFlightRemoteDispatches.has(event.sessionId)) return;
     const task = this.store.findOpenRemoteTask(nodeId, event.sessionId);
-    if (!task) return;
+    if (!task) {
+      if (event.state !== 'thinking' && event.state !== 'running_tool') return;
+      const closedTask = this.store.findRemoteTask(nodeId, event.sessionId);
+      if (!closedTask || closedTask.plan || closedTask.state !== 'closed') return;
+      await this.tryAutoReopenClosedRemoteTask(nodeId, closedTask);
+      return;
+    }
     const nodeLabel = task.nodeName ?? nodeId;
     const displayTitle = `${taskDisplayTitle(task)} [节点:${nodeLabel}]`;
 
@@ -2423,10 +2607,17 @@ export class AssistantService {
         if (first) this.seenRemoteReportIds.delete(first);
       }
     }
-    const task = (payload.taskId ? this.store.getTask(payload.taskId) : undefined)
-      ?? this.store.findOpenRemoteTask(nodeId, payload.sessionId);
-    if (!task || task.state === 'closed') return;
+    let task = (payload.taskId ? this.store.getTask(payload.taskId) : undefined)
+      ?? this.store.findOpenRemoteTask(nodeId, payload.sessionId)
+      ?? this.store.findRemoteTask(nodeId, payload.sessionId);
+    if (!task) return;
     if (task.nodeId && task.nodeId !== nodeId) return;
+    if (task.state === 'closed') {
+      const reopened = await this.tryAutoReopenClosedRemoteTask(nodeId, task);
+      if (!reopened) return;
+      task = this.store.getTask(reopened.id);
+      if (!task || task.state === 'closed') return;
+    }
 
     const nodeLabel = task.nodeName ?? nodeId;
     const displayTitle = `${taskDisplayTitle(task)} [节点:${nodeLabel}]`;
@@ -2548,7 +2739,18 @@ export class AssistantService {
 
   async scan(nowMs = Date.now()) {
     if (this.stopped) return;
-    for (const task of this.store.listTasks()) {
+    const allTasks = this.store.listTasks();
+    const openLocalSessionIds = new Set<string>();
+    const closedLocalTasksBySession = new Map<string, AssistantTask>();
+    for (const item of allTasks) {
+      if (!item.sessionId || item.nodeId) continue;
+      if (item.state !== 'closed') {
+        openLocalSessionIds.add(item.sessionId);
+      } else if (!item.plan && !closedLocalTasksBySession.has(item.sessionId)) {
+        closedLocalTasksBySession.set(item.sessionId, item);
+      }
+    }
+    for (const task of allTasks) {
       if (task.state === 'closed' || !task.sessionId) continue;
       if (task.nodeId) continue;
       const session = await this.repos.sessions.get(task.sessionId);
@@ -2675,6 +2877,30 @@ export class AssistantService {
       }
       if (task.state === 'running' && isStalled(session, task.expectMinutes)) {
         this.signal('needs_you', displayTitle, `卡住：超过 ${stallMinutes(task.expectMinutes)} 分钟没有新事件`, task.id, task.sessionId);
+      }
+    }
+    // 兜底检查：已关闭便签关联的非归档本机侧边会话若已由用户直接续聊进入活跃态，自动重开恢复督办与看板。
+    if (closedLocalTasksBySession.size > 0 && !this.stopped) {
+      const listedSessions = typeof this.repos.sessions.list === 'function'
+        ? await this.repos.sessions.list().catch(() => undefined)
+        : undefined;
+      if (listedSessions) {
+        for (const session of listedSessions) {
+          if (this.stopped) return;
+          if (session.archivedAt || (session.state !== 'thinking' && session.state !== 'running_tool')) continue;
+          if (openLocalSessionIds.has(session.id)) continue;
+          const closedTask = closedLocalTasksBySession.get(session.id);
+          if (!closedTask) continue;
+          await this.tryAutoReopenClosedLocalTask(closedTask, session, nowMs);
+        }
+      } else {
+        for (const [sessionId, closedTask] of closedLocalTasksBySession.entries()) {
+          if (this.stopped) return;
+          if (openLocalSessionIds.has(sessionId)) continue;
+          const session = await this.repos.sessions.get(sessionId);
+          if (!session || session.archivedAt || (session.state !== 'thinking' && session.state !== 'running_tool')) continue;
+          await this.tryAutoReopenClosedLocalTask(closedTask, session, nowMs);
+        }
       }
     }
     await this.syncRemoteTasks();
@@ -2885,41 +3111,48 @@ export class AssistantService {
     });
   }
 
-  private async resolveActiveUserPause(task: AssistantTask): Promise<SideSessionUserPause | undefined> {
+  private async inspectTaskPauseAndLatestTurn(task: AssistantTask): Promise<{ activePause?: SideSessionUserPause; latestTurnMarker?: string }> {
     if (task.sessionId) {
       if (task.nodeId && this.nodes) {
         try {
           const { state } = await inspectRemoteSideSessionUserState(this.nodes, task.nodeId, task.sessionId, task);
-          if (this.stopped) return state.activePause;
+          if (this.stopped) return { activePause: state.activePause, latestTurnMarker: state.latestTurnMarker };
           if (this.applySideUserPauseState(task, state)) {
             this.store.saveTask(task);
             this.onTaskMutated?.(this.enrichTask(task));
           }
-          return state.activePause;
+          return { activePause: state.activePause, latestTurnMarker: state.latestTurnMarker };
         } catch {
           // 远端节点暂时离线时回退本地持久化的暂停水位，不阻断取消/验收等本地操作
         }
       } else {
         const { state } = await this.inspectSideSessionUserState(task.sessionId, task);
-        if (this.stopped) return state.activePause;
+        if (this.stopped) return { activePause: state.activePause, latestTurnMarker: state.latestTurnMarker };
         if (this.applySideUserPauseState(task, state)) {
           this.store.saveTask(task);
           this.onTaskMutated?.(this.enrichTask(task));
         }
-        return state.activePause;
+        return { activePause: state.activePause, latestTurnMarker: state.latestTurnMarker };
       }
     }
     if (isUserTextPaused(task)) {
       const text = task.userPauseText?.trim() || '用户在侧边会话要求暂停';
       return {
-        text,
-        summary: text,
-        timestamp: task.userPausedAt!,
-        marker: task.userPauseMarker ?? `persisted:${task.userPausedAt!}`,
-        source: 'persisted'
+        activePause: {
+          text,
+          summary: text,
+          timestamp: task.userPausedAt!,
+          marker: task.userPauseMarker ?? `persisted:${task.userPausedAt!}`,
+          source: 'persisted'
+        }
       };
     }
-    return undefined;
+    return {};
+  }
+
+  private async resolveActiveUserPause(task: AssistantTask): Promise<SideSessionUserPause | undefined> {
+    const { activePause } = await this.inspectTaskPauseAndLatestTurn(task);
+    return activePause;
   }
 
   private async findUserPausedTask(title?: string, ownerSessionId?: string): Promise<{ task: AssistantTask; pause: SideSessionUserPause } | undefined> {
@@ -2994,38 +3227,80 @@ export class AssistantService {
   }
 
   /**
-   * 拦截编排会话通过 `agent-dock session send`（`origin=assistant_reply`）绕过 `task append`
-   * 向已被用户停止或暂停的侧边会话派发过时续跑；人类直接发送（Web/飞书/普通 CLI）不受影响。
+   * `/api/sessions/:id/send` 发送前置守卫与联动钩子：
+   * 1. 拦截编排会话通过 `agent-dock session send`（`origin=assistant_reply`）绕过 `task append`
+   *    向已被用户停止或暂停的侧边会话派发过时续跑；
+   * 2. 当人类用户在已关闭便签关联的非归档侧边会话中直接发送新消息（Web/CLI/飞书/交互卡，排除系统内部消息）时，
+   *    在派发成功后即时将便签原子重开为 `running`，消除看板/主会话快照/督办盲区。
    */
   async prepareAssistantSessionSend(
     sessionId: string,
     prompt: string,
     origin?: string
-  ): Promise<{ onDispatched?: () => void }> {
-    if (!isAssistantReplyOrigin(origin)) return {};
-    const task = this.store.findOpenTaskBySession(sessionId);
-    if (!task) return {};
-    const ownerId = this.effectiveOwnerSessionId(task);
-    const { resumedPause, resumedStop } = await this.assertContinuationAllowed(task, prompt, ownerId);
-    if (!resumedPause && !resumedStop) return {};
+  ): Promise<{ onDispatched?: (dispatchedTaskId?: string) => void }> {
+    if (isAssistantReplyOrigin(origin)) {
+      const task = this.store.findOpenTaskBySession(sessionId);
+      if (!task) return {};
+      const ownerId = this.effectiveOwnerSessionId(task);
+      const { resumedPause, resumedStop } = await this.assertContinuationAllowed(task, prompt, ownerId);
+      if (!resumedPause && !resumedStop) return {};
+      return {
+        onDispatched: () => {
+          if (this.stopped) return;
+          const fresh = this.store.getTask(task.id);
+          if (!fresh) return;
+          let changed = false;
+          if (resumedStop && isUserStopped(fresh)) {
+            fresh.lastResumedAt = now();
+            fresh.resumedStopCount = fresh.stopCount ?? 0;
+            changed = true;
+          }
+          if (resumedPause && this.markUserPauseResumed(fresh, resumedPause)) {
+            changed = true;
+          }
+          if (changed) {
+            this.store.saveTask(fresh);
+            this.onTaskMutated?.(this.enrichTask(fresh));
+          }
+        }
+      };
+    }
+
+    if (!isClosedTaskFollowUpTrigger(prompt, origin)) return {};
+    const existing = this.store.findLocalTaskBySession(sessionId);
+    if (!existing || existing.plan || existing.state !== 'closed') return {};
+    const session = await this.repos.sessions.get(sessionId).catch(() => undefined);
+    if (!session || session.archivedAt) return {};
+    const closedTaskId = existing.id;
+    const sendTimestamp = now();
     return {
-      onDispatched: () => {
+      onDispatched: (dispatchedTaskId?: string) => {
         if (this.stopped) return;
-        const fresh = this.store.getTask(task.id);
-        if (!fresh) return;
-        let changed = false;
-        if (resumedStop && isUserStopped(fresh)) {
-          fresh.lastResumedAt = now();
-          fresh.resumedStopCount = fresh.stopCount ?? 0;
-          changed = true;
-        }
-        if (resumedPause && this.markUserPauseResumed(fresh, resumedPause)) {
-          changed = true;
-        }
-        if (changed) {
-          this.store.saveTask(fresh);
-          this.onTaskMutated?.(this.enrichTask(fresh));
-        }
+        const directUser = isSideSessionDirectUserMessage(prompt, origin);
+        const pauseDetected = directUser && hasUserPauseIntent(prompt);
+        const passiveAfterPause = directUser && isPassiveFollowUpAfterPause(prompt);
+        const marker = dispatchedTaskId?.trim() ? `task:${dispatchedTaskId.trim()}` : `send:${sendTimestamp}`;
+        const immediatePauseState: SideSessionUserState | undefined = pauseDetected
+          ? {
+              activePause: {
+                text: prompt,
+                summary: compactUserText(prompt),
+                timestamp: sendTimestamp,
+                marker,
+                ...(origin ? { origin } : {}),
+                source: 'live'
+              },
+              supersededByDirectUser: false
+            }
+          : undefined;
+        this.commitReopenClosedTask({
+          taskId: closedTaskId,
+          expectedSessionId: sessionId,
+          nextState: 'running',
+          incrementRound: true,
+          clearUserStopped: !pauseDetected && !passiveAfterPause,
+          ...(immediatePauseState ? { sideUserState: immediatePauseState } : {})
+        });
       }
     };
   }
@@ -3818,6 +4093,25 @@ export class AssistantService {
         409
       );
     }
+    if (input.reopen === true) {
+      const existing = this.store.findOpenTaskBySession(session.id) ?? this.store.findTaskBySession(session.id);
+      if (existing && existing.state === 'closed') {
+        if (input.from) {
+          this.assertTaskOwnership(existing.id, input.from);
+        }
+        const reopened = await this.reopenTask(existing.id, {
+          ...(input.notes?.trim() ? { notes: input.notes.trim() } : {}),
+          ...(input.from ? { from: input.from } : {})
+        });
+        return {
+          task: reopened.task,
+          session: reopened.session,
+          reopened: reopened.reopened,
+          ...(reopened.alreadyOpen ? { alreadyOpen: true } : {}),
+          ...(reopened.pendingInteraction ? { pendingInteraction: reopened.pendingInteraction } : {})
+        };
+      }
+    }
     this.assertSessionNotAdopted(session.id);
     if (this.adoptingSessions.has(session.id)) {
       throw new RuntimeError('SESSION_ALREADY_ADOPTED', '该会话正在被小猫接管，请勿重复操作', 409);
@@ -3900,15 +4194,160 @@ export class AssistantService {
     if (!existing.adopted) {
       throw new RuntimeError(
         'SESSION_ALREADY_ADOPTED',
-        `该会话已是小猫派出的便签会话（事项 ${existing.id}「${displayTitle}」，已关闭）；如需继续请使用 task append ${existing.id}`,
+        `该会话已是小猫派出的便签会话（事项 ${existing.id}「${displayTitle}」，已关闭）；如需静默恢复督办请使用 task reopen ${existing.id}（或 task adopt ${sessionId} --reopen），如需追加新要求请使用 task append ${existing.id}`,
         409
       );
     }
     throw new RuntimeError(
       'SESSION_ALREADY_ADOPTED',
-      `该会话已关联便签（事项 ${existing.id}「${displayTitle}」，已关闭）；如需续做请使用 task append ${existing.id}，如需重新纳编请先解除接管`,
+      `该会话已关联便签（事项 ${existing.id}「${displayTitle}」，已关闭）；如需静默恢复督办请使用 task reopen ${existing.id}（或 task adopt ${sessionId} --reopen），如需续做请使用 task append ${existing.id}，如需重新纳编请先解除接管`,
       409
     );
+  }
+
+  /**
+   * 静默重开已关闭的事项便签（不向侧边会话派发/注入任何新 prompt）：
+   * - 按关联侧边会话当前的实时运行态恢复为 `running` / `review` / `needs_user`；
+   * - 同步解除便签归档折叠、清理 `closedAt`/`outcome`/`supersededBy`/`externalRef` 并刷新看板与快照；
+   * - 严格守住 `user_stopped` / `userPausedAt` 暂停红线，重复调用幂等无副作用。
+   */
+  async reopenTask(id: string, input: ReopenTaskInput = {}): Promise<ReopenTaskResult> {
+    const key = id.trim();
+    if (!key) throw new RuntimeError('INVALID_ASSISTANT_INPUT', 'taskId 必填', 400);
+    let nextStageTitle: string | undefined;
+    let updateStageTitle = false;
+    if (input.stageTitle !== undefined) {
+      updateStageTitle = true;
+      if (input.stageTitle === null) {
+        nextStageTitle = undefined;
+      } else if (typeof input.stageTitle === 'string') {
+        nextStageTitle = normalizeTaskTitle(input.stageTitle) || undefined;
+      } else {
+        throw new RuntimeError('INVALID_ASSISTANT_INPUT', 'stageTitle 必须是字符串或 null', 400);
+      }
+    }
+    const task = this.store.getTask(key)
+      ?? this.store.findOpenTaskBySession(key)
+      ?? this.store.findTaskBySession(key);
+    if (!task) {
+      throw new RuntimeError('TASK_NOT_FOUND', `事项不存在：${key}`, 404);
+    }
+    if (task.plan) {
+      throw new RuntimeError('TASK_NOT_STARTED', '计划卡尚未开工，不能重开；请先用 task start <计划ID> 开工', 409);
+    }
+    if (!task.sessionId) {
+      throw new RuntimeError('SESSION_NOT_FOUND', '该事项没有关联的侧边会话，无法静默重开；如需新建侧边会话续做请使用 task append', 409);
+    }
+
+    let session: Session | undefined;
+    let busy = false;
+    let sideUserState: SideSessionUserState | undefined;
+    if (task.nodeId && this.nodes) {
+      session = await getRemoteSession(this.nodes, task.nodeId, task.sessionId);
+      if (!session) {
+        throw new RuntimeError('SESSION_NOT_FOUND', `远端侧边会话不存在：${task.sessionId}；如需新建侧边会话续做请使用 task append`, 404);
+      }
+      if (session.archivedAt) {
+        throw new RuntimeError('SESSION_ARCHIVED', '远端侧边会话已归档为只读状态，无法静默重开；如需新开侧边会话续做请使用 task append', 409);
+      }
+      if (task.state === 'closed') {
+        const remoteData = await inspectRemoteSideSessionUserState(this.nodes, task.nodeId, session.id, task).catch(() => ({
+          events: [] as AgentEvent[],
+          tasks: [] as TaskRecord[],
+          state: { supersededByDirectUser: false } as SideSessionUserState
+        }));
+        busy = ADOPT_BUSY_STATES.has(session.state) || remoteData.tasks.some(item => item.status === 'queued' || item.status === 'running');
+        sideUserState = remoteData.state;
+      }
+    } else {
+      session = await this.repos.sessions.get(task.sessionId);
+      if (!session) {
+        throw new RuntimeError('SESSION_NOT_FOUND', `关联的侧边会话不存在：${task.sessionId}；如需新建侧边会话续做请使用 task append`, 404);
+      }
+      if (session.archivedAt) {
+        throw new RuntimeError('SESSION_ARCHIVED', '关联的侧边会话已归档为只读状态，无法静默重开；如需用原配置新开侧边会话续做请使用 task append', 409);
+      }
+      if (task.state === 'closed') {
+        busy = ADOPT_BUSY_STATES.has(session.state) || await this.sessionHasPendingWork(session.id);
+        const loaded = await this.inspectSideSessionUserState(session.id, task);
+        sideUserState = loaded.state;
+      }
+    }
+
+    if (task.state !== 'closed') {
+      const pendingInteraction = await this.getPendingTaskInteraction(task.id).catch(() => undefined);
+      return {
+        task: this.enrichTask(task),
+        session,
+        reopened: false,
+        alreadyOpen: true,
+        previousState: task.state,
+        ...(pendingInteraction ? { pendingInteraction } : {})
+      };
+    }
+
+    const followUp = sideUserState
+      ? detectClosedTaskUserFollowUp({
+          closedAt: task.closedAt,
+          closedTurnMarker: task.closedTurnMarker,
+          sideUserState,
+          requireNotTerminalTask: false
+        })
+      : undefined;
+    const sessionUserStopped = session.state === 'interrupted' && isUserStop(session.interruptIntent);
+    const sessionErrored = session.state === 'failed' || session.state === 'interrupted' || Boolean(session.error);
+    const clearUserStopped = Boolean(
+      busy
+      && followUp
+      && !sideUserState?.activePause
+      && !isPassiveFollowUpAfterPause(followUp.text)
+    );
+    const preservedUserStopped = isUserStopped(task) && !clearUserStopped;
+    const nextState: Exclude<AssistantTask['state'], 'closed'> = busy
+      ? 'running'
+      : (sessionErrored || preservedUserStopped)
+        ? 'needs_user'
+        : 'review';
+    const stopReasonIfNotUserStopped: Exclude<AssistantStopReason, 'user_stopped'> | undefined = !busy && sessionErrored && !sessionUserStopped
+      ? (session.state === 'failed' || session.error
+          ? (isTimeoutMessage(session.error) ? 'timeout' : 'failed')
+          : 'interrupted')
+      : undefined;
+    const committed = this.commitReopenClosedTask({
+      taskId: task.id,
+      expectedSessionId: session.id,
+      nextState,
+      incrementRound: nextState === 'running' || Boolean(followUp),
+      clearUserStopped,
+      ...(sessionUserStopped && !busy ? { recordUserStop: true } : {}),
+      ...(stopReasonIfNotUserStopped ? { stopReasonIfNotUserStopped, stopTimestamp: session.updatedAt } : {}),
+      ...(sideUserState ? { sideUserState } : {}),
+      ...(updateStageTitle ? { stageTitle: { set: true, value: nextStageTitle } } : {}),
+      ...(input.notes?.trim() ? { appendNote: input.notes.trim() } : {})
+    });
+
+    if (!committed) {
+      const current = this.store.getTask(task.id);
+      if (!current) throw new RuntimeError('TASK_NOT_FOUND', `事项不存在：${task.id}`, 404);
+      const pendingInteraction = await this.getPendingTaskInteraction(current.id).catch(() => undefined);
+      return {
+        task: this.enrichTask(current),
+        session,
+        reopened: false,
+        alreadyOpen: true,
+        previousState: current.state,
+        ...(pendingInteraction ? { pendingInteraction } : {})
+      };
+    }
+
+    const pendingInteraction = await this.getPendingTaskInteraction(committed.id).catch(() => undefined);
+    return {
+      task: committed,
+      session,
+      reopened: true,
+      previousState: 'closed',
+      ...(pendingInteraction ? { pendingInteraction } : {})
+    };
   }
 
   /**
@@ -4038,9 +4477,10 @@ export class AssistantService {
     const previousState = task.state;
     this.store.addReview(id, verdict, checks, note);
     if (verdict === 'accepted') {
-      const activePause = await this.resolveActiveUserPause(task);
+      const { activePause, latestTurnMarker } = await this.inspectTaskPauseAndLatestTurn(task);
       this.markUserPauseResumed(task, activePause);
       task.state = 'closed'; task.outcome = 'accepted'; task.closedAt = now();
+      task.closedTurnMarker = latestTurnMarker;
       task.staleNotifiedAt = undefined;
       this.doneAwaitingIdle.delete(task.id);
       this.recentSignals.delete(`stale_waiting:${task.id}`);
@@ -4051,9 +4491,10 @@ export class AssistantService {
       return enriched;
     }
     if (verdict === 'cancelled') {
-      const activePause = await this.resolveActiveUserPause(task);
+      const { activePause, latestTurnMarker } = await this.inspectTaskPauseAndLatestTurn(task);
       this.markUserPauseResumed(task, activePause);
       task.state = 'closed'; task.outcome = 'cancelled'; task.closedAt = now();
+      task.closedTurnMarker = latestTurnMarker;
       task.staleNotifiedAt = undefined;
       this.doneAwaitingIdle.delete(task.id);
       this.recentSignals.delete(`stale_waiting:${task.id}`);
@@ -4223,7 +4664,11 @@ export class AssistantService {
           existing: remoteResult.existing
         };
       }
-      if (task.archivedAt) this.store.unarchiveTasks([task.id], now());
+      if (task.archivedAt) {
+        this.store.unarchiveTasks([task.id], now());
+        task.archivedAt = undefined;
+        task.archiveBatchId = undefined;
+      }
       this.doneAwaitingIdle.delete(task.id);
       const wasRunning = task.state === 'running';
       task.state = 'running';
@@ -4235,6 +4680,7 @@ export class AssistantService {
       this.recentSignals.delete(`stale_waiting:${task.id}`);
       task.outcome = undefined;
       task.closedAt = undefined;
+      task.closedTurnMarker = undefined;
       task.supersededBy = undefined;
       task.externalRef = undefined;
       this.store.saveTask(task);
@@ -4288,7 +4734,11 @@ export class AssistantService {
       };
     }
 
-    if (task.archivedAt) this.store.unarchiveTasks([task.id], now());
+    if (task.archivedAt) {
+      this.store.unarchiveTasks([task.id], now());
+      task.archivedAt = undefined;
+      task.archiveBatchId = undefined;
+    }
     const wasRunning = task.state === 'running';
     task.state = 'running';
     if (!wasRunning) {
@@ -4299,6 +4749,7 @@ export class AssistantService {
     this.recentSignals.delete(`stale_waiting:${task.id}`);
     task.outcome = undefined;
     task.closedAt = undefined;
+    task.closedTurnMarker = undefined;
     task.supersededBy = undefined;
     task.externalRef = undefined;
     this.store.saveTask(task);
@@ -4348,7 +4799,11 @@ export class AssistantService {
     const isMain = this.isMainSessionId(ownerId);
     const activeReplyContext = this.resolveActiveReplyContext?.(ownerId);
     if (activeReplyContext) task.replyContext = activeReplyContext;
-    if (task.archivedAt) this.store.unarchiveTasks([id], now());
+    if (task.archivedAt) {
+      this.store.unarchiveTasks([id], now());
+      task.archivedAt = undefined;
+      task.archiveBatchId = undefined;
+    }
     if (task.state === 'closed') task.round += 1;
     const wasRunning = task.state === 'running';
     task.state = 'running';
@@ -4362,6 +4817,7 @@ export class AssistantService {
     this.recentSignals.delete(`stale_waiting:${task.id}`);
     task.outcome = undefined;
     task.closedAt = undefined;
+    task.closedTurnMarker = undefined;
     task.supersededBy = undefined;
     task.externalRef = undefined;
     if (updateStageTitle) {
@@ -4562,7 +5018,16 @@ export class AssistantService {
 
   async reportTask(fromSessionId: string, kind: 'done' | 'question' | 'blocked', text: string, evidence?: string) {
     const localCandidate = this.store.findOpenTaskBySession(fromSessionId);
-    const task = localCandidate && !localCandidate.nodeId ? localCandidate : undefined;
+    let task = localCandidate && !localCandidate.nodeId ? localCandidate : undefined;
+    if (!task) {
+      const closedCandidate = this.store.findLocalTaskBySession(fromSessionId);
+      if (closedCandidate && !closedCandidate.plan && closedCandidate.state === 'closed') {
+        const reopened = await this.tryAutoReopenClosedLocalTask(closedCandidate);
+        if (reopened) {
+          task = this.store.getTask(reopened.id);
+        }
+      }
+    }
     if (!task) {
       const remoteReported = this.nodes?.handleLocalTaskReportForRemote(fromSessionId, kind, text, evidence);
       if (remoteReported) return remoteReported.task as unknown as AssistantTask;
@@ -4604,9 +5069,10 @@ export class AssistantService {
     const task = this.store.getTask(id);
     if (!task) throw new Error(`事项不存在：${id}`);
     const resolvedClosure = resolveClosureSupersession(task.id, closure, targetId => this.store.getTask(targetId));
-    const activePause = await this.resolveActiveUserPause(task);
+    const { activePause, latestTurnMarker } = await this.inspectTaskPauseAndLatestTurn(task);
     this.markUserPauseResumed(task, activePause);
     task.state = 'closed'; task.outcome = 'cancelled'; task.closedAt = now();
+    task.closedTurnMarker = latestTurnMarker;
     task.staleNotifiedAt = undefined;
     this.taskFailoverPlans.delete(task.id);
     this.doneAwaitingIdle.delete(task.id);
@@ -4878,6 +5344,7 @@ export function buildMainSystemPrompt(): string {
     '- 主题换肤：`agent-dock theme list` 看主题；用户要求生成自定义配色或把 VS Code 主题插件（`.vsix`/`.json`/`.jsonc`/Marketplace 链接）发进会话时，可用 `agent-dock theme create --name "..." --mode light|dark --tokens \'<json>\' --source ai --apply` 或 `agent-dock theme import-vscode <路径或链接> --apply` 实时生效（换肤属于轻量界面编排，可直接执行或派侧边会话）。',
     '- 验收：`agent-dock task review <任务ID> --verdict accepted|rework|needs_user|cancelled --check "验收标准=met:证据" --note "..."`（cancelled 可附 `--superseded-by <任务ID或URL>` / `--external-ref <ref>`）；rework 必须写清缺哪条证据。',
     '- 续做：`agent-dock task append <任务ID> --text "用户补充要求" [--stage "当前阶段标题"]`；已验收/已关闭的便签也能重开并派回原侧边会话。',
+    '- 静默重开：`agent-dock task reopen <任务ID或会话ID> [--stage "当前阶段标题"]`（或 `task adopt <会话ID> --reopen`）；不向侧边会话注入新消息，仅按其当前实时状态把已关闭便签恢复回看板与督办（用户在已关闭侧边会话直接发新消息时 daemon 也会自动重开）。',
     '- 更新阶段标题：`agent-dock task update <任务ID> --stage "当前阶段标题" [--title "修正原标题"]`；保留原始标题的同时让便签/看板/快照展示当前阶段。',
     '- 代答交互卡：`agent-dock task answer <任务ID> --answer <选项值或题号=选项值> [--other "说明"]`（或确认卡 `--decision confirm|cancel [--comment "说明"]`）；侧边会话末尾有待答询问卡/确认卡时，由你原生代答并锁定卡片、自动驱使它续跑。',
     '- 接管普通会话：`agent-dock session list --unadopted` 查未纳编普通会话；`agent-dock task adopt <会话ID> [--title "..." --notes "..." --done-when "..."]` 无损纳编进便签督办，不需要时 `agent-dock task release <任务ID>` 解除接管（接管/解绑属于编排，可直接执行）。',
@@ -5015,7 +5482,7 @@ export function buildSuperagentRolePrompt(session?: Pick<Session, 'cwd' | 'orche
     `- 派活：agent-dock task start --title "..." --notes "背景/范围/禁止事项" --done-when "可验证证据"（支持 --profile / --agent / --model / --reasoning-effort / --cwd；${cwdHint}）`,
     `- 计划：agent-dock task plan --title "..." --notes "..." --done-when "..."（需先确认方案时使用，确认后 agent-dock task start <任务ID> 开工）`,
     `- 查看与验收：agent-dock task list（默认仅列本会话派出的事项）、agent-dock task show <任务ID>、agent-dock session show <子会话ID>、agent-dock task review <任务ID> --verdict accepted|rework|needs_user|cancelled --check "标准=met:证据"`,
-    `- 续做与代答：agent-dock task append <任务ID> --text "..."、agent-dock task answer <任务ID> --answer ...、agent-dock session send <子会话ID> "..." --mode queue`,
+    `- 续做与代答：agent-dock task append <任务ID> --text "..."、agent-dock task reopen <任务ID或会话ID>（静默重开不注入消息）、agent-dock task answer <任务ID> --answer ...、agent-dock session send <子会话ID> "..." --mode queue`,
     `- 异步督办：子会话完成、受阻或提问时，daemon 会将督办信号回流到本会话；请逐条核对证据、执行验收（或代答/续跑），再向用户汇报精炼结论。`,
     `- 防套娃红线：派出的子会话默认禁止再次开启 SuperAgent；派完立即用 2-3 行回复任务 ID 与子会话 ID，不要阻塞等待。`,
     '</agentdock-superagent-role>'

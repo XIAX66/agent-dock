@@ -75,7 +75,7 @@ import { runUsageBreakdown, runUsageQuota, runUsageSession, runUsageSummary } fr
 import {
   runDraftCreate, runDraftDiscard, runDraftList, runDraftSend, runMainClear, runMainGet, runMainRestore, runMainSet,
   runNotify, runRoutingCwd, runRoutingResetBreaker, runRoutingShow, runTaskAdopt, runTaskAnswer, runTaskCancel, runTaskList, runTaskPlan,
-  runTaskAppend, runTaskRelease, runTaskReport, runTaskReview, runTaskShow, runTaskStart, runTaskUpdate, runWatchAdd, runWatchControl,
+  runTaskAppend, runTaskRelease, runTaskReopen, runTaskReport, runTaskReview, runTaskShow, runTaskStart, runTaskUpdate, runWatchAdd, runWatchControl,
   runWatchList, runWatchRemove, runWatchShow
 } from './assistant/cli.js';
 import {
@@ -409,6 +409,7 @@ async function main() {
     taskStart: async (taskId, options) => { process.stdout.write(await runTaskStart(taskId, options)); },
     taskPlan: async options => { process.stdout.write(await runTaskPlan(options)); },
     taskAdopt: async (sessionId, options) => { process.stdout.write(await runTaskAdopt(sessionId, options)); },
+    taskReopen: async (id, options) => { process.stdout.write(await runTaskReopen(id, options)); },
     taskRelease: async (id, options) => { process.stdout.write(await runTaskRelease(id, options)); },
     taskList: async options => { process.stdout.write(await runTaskList(options)); },
     taskShow: async (id, options) => { process.stdout.write(await runTaskShow(id, options)); },
